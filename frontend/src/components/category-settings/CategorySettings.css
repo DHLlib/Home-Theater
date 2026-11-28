@@ -596,6 +596,8 @@
 /* 可挂载 */
 .cat-available {
   margin-top: 14px;
+  /* 结果过滤为空时仍撑满滚动视口，标题/搜索框不会被夹到底部。 */
+  min-height: 100%;
 }
 .cat-available-head {
   position: sticky;

@@ -252,6 +252,18 @@ export default function CategorySettings() {
   }, [menuOpen]);
 
   useEffect(() => {
+    // 输入过滤会让可挂载区变短，滚动容器夹紧 scrollTop 后，标题和搜索框
+    // 会突然沉到可视区底部。输入变化后把可挂载区头部拉回滚动视口顶部。
+    const scroller = detailScrollRef.current;
+    const head = scroller?.querySelector<HTMLElement>(".cat-available-head");
+    if (!scroller || !head) return;
+    const offset = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    if (offset > 8) {
+      scroller.scrollTop += offset - 8;
+    }
+  }, [query]);
+
+  useEffect(() => {
     if (deleteTarget == null) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !busy) setDeleteTarget(null);
