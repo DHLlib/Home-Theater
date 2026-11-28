@@ -63,6 +63,8 @@ async def _add_video(
     original_id: str | None = None,
     remarks: str = "HD",
 ) -> AggregatedVideoV3:
+    # Flush pending system categories before the projection trigger runs.
+    await db.flush()
     video = AggregatedVideoV3(
         title=title,
         norm_title=title.casefold(),

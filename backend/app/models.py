@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
 from typing import Optional
+import uuid
 
-from sqlalchemy import ARRAY, Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import ARRAY, Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -34,11 +35,27 @@ class SystemCategory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
+# 小类名全局唯一：分类投影使用 category_id，旧 API 仍允许按名称过滤。
+Index(
+    "uix_system_category_small_name",
+    SystemCategory.name,
+    unique=True,
+    postgresql_where=SystemCategory.parent_id.isnot(None),
+)
+
+
 class Site(Base):
     __tablename__ = "sites"
     __table_args__ = (Index("ix_sites_enabled_sort", "enabled", "sort"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    uid: Mapped[str] = mapped_column(
+        String(36),
+        unique=True,
+        nullable=False,
+        default=lambda: uuid.uuid4().hex,
+        server_default=text("gen_random_uuid()::text"),
+    )
     name: Mapped[str] = mapped_column(String, unique=True, nullable=False)
     base_url: Mapped[str] = mapped_column(String, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -149,6 +166,7 @@ class SiteRemoteCategory(Base):
     parent_remote_id: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     parent_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     sort: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    source_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
@@ -163,8 +181,10 @@ class SiteCategoryLink(Base):
     __tablename__ = "site_category_links"
     __table_args__ = (
         UniqueConstraint("site_id", "remote_id", name="uix_site_category_link"),
+        UniqueConstraint("remote_category_id", name="uix_site_category_link_remote"),
         Index("ix_site_category_links_site", "site_id"),
         Index("ix_site_category_links_category", "system_category_id"),
+        Index("ix_site_category_links_remote_category", "remote_category_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -173,6 +193,11 @@ class SiteCategoryLink(Base):
     )
     remote_id: Mapped[str] = mapped_column(String, nullable=False)
     remote_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    remote_category_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("site_remote_categories.id", ondelete="CASCADE"),
+        nullable=True,
+    )
     system_category_id: Mapped[int] = mapped_column(
         Integer,
         ForeignKey("system_categories.id", ondelete="CASCADE"),
@@ -183,7 +208,6 @@ class SiteCategoryLink(Base):
 
 class CategoryLinkJob(Base):
     """后端分类挂载队列：HTTP 只入队，工作协程串行执行并定向重算视频。"""
-
     __tablename__ = "category_link_jobs"
     __table_args__ = (
         Index("ix_category_link_jobs_state_created", "state", "created_at"),
@@ -201,11 +225,68 @@ class CategoryLinkJob(Base):
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class VideoCategory(Base):
+    """稀疏视频分类投影：只保存已分类视频，未分类 = 没有行。
+
+    分类改名只改 system_categories；删除分类由 FK 级联删除投影行。
+    分类挂载只写这里，不再重写 aggregated_videos 宽表。
+    """
+
+    __tablename__ = "video_categories"
+    __table_args__ = (
+        Index(
+            "ix_video_categories_list",
+            "category_id",
+            "latest_updated_at",
+            "video_id",
+        ),
+        Index(
+            "ix_video_categories_list_desc",
+            "category_id",
+            text("latest_updated_at DESC NULLS LAST"),
+            text("video_id DESC"),
+        ),
+        Index("ix_video_categories_updated", "updated_at"),
+    )
+
+    video_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("aggregated_videos.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    category_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("system_categories.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    latest_updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class HiddenVideo(Base):
+    """禁用站点唯一来源的视频物化集合，供列表/统计做 anti-join。"""
+
+    __tablename__ = "hidden_videos"
+
+    video_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("aggregated_videos.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+
 class Favorite(Base):
     __tablename__ = "favorites"
     __table_args__ = (UniqueConstraint("title", "year", name="uix_favorite_title_year"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("aggregated_videos.id", ondelete="CASCADE"), nullable=True
+    )
     title: Mapped[str] = mapped_column(String, nullable=False)
     year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     poster_url: Mapped[Optional[str]] = mapped_column(String, nullable=True)
@@ -229,6 +310,9 @@ class PlayProgress(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("aggregated_videos.id", ondelete="CASCADE"), nullable=True
+    )
     title: Mapped[str] = mapped_column(String, nullable=False)
     year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     source_site_id: Mapped[int] = mapped_column(
@@ -293,6 +377,9 @@ class DownloadTask(Base):
     __table_args__ = (Index("ix_download_created_at", "created_at"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("aggregated_videos.id", ondelete="SET NULL"), nullable=True
+    )
     title: Mapped[str] = mapped_column(String, nullable=False)
     episode_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     episode_name: Mapped[str] = mapped_column(String, default="", nullable=False)
@@ -426,6 +513,7 @@ class AggregatedSource(Base):
         ),
         Index("ix_aggregated_sources_site_id", "site_id"),
         Index("ix_aggregated_sources_type_id", "site_id", "type_id"),
+        Index("ix_aggregated_sources_remote_category", "remote_category_id", "aggregated_video_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -439,6 +527,11 @@ class AggregatedSource(Base):
     site_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     type_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     type_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    remote_category_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("site_remote_categories.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     remarks: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     updated_at: Mapped[Optional[str]] = mapped_column(String, nullable=True)
 

@@ -7,12 +7,12 @@ from app.errors import (
     category_not_found,
     validation_error,
 )
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.videos import invalidate_category_filter_cache
 from app.db import get_db
-from app.models import AggregatedVideoV3, SiteCategoryLink, SystemCategory
+from app.models import SiteCategoryLink, SystemCategory, VideoCategory
 from app.schemas import (
     SystemCategoryCreate,
     SystemCategoryOut,
@@ -181,16 +181,8 @@ async def update_system_category(
             if await _would_form_cycle(db, cat_id, parent_id):
                 raise category_cycle()
 
-    old_name = cat.name
     for key, value in data.items():
         setattr(cat, key, value)
-
-    if new_name and new_name != old_name:
-        await db.execute(
-            update(AggregatedVideoV3)
-            .where(AggregatedVideoV3.system_category == old_name)
-            .values(system_category=new_name)
-        )
 
     await db.commit()
     await db.refresh(cat)
@@ -230,11 +222,11 @@ async def delete_system_category(
 
     videos_reset = (
         await db.execute(
-            update(AggregatedVideoV3)
-            .where(AggregatedVideoV3.system_category.in_(names))
-            .values(system_category=None)
+            select(func.count())
+            .select_from(VideoCategory)
+            .where(VideoCategory.category_id.in_(ids))
         )
-    ).rowcount or 0
+    ).scalar_one()
     links_removed = (
         await db.execute(
             delete(SiteCategoryLink).where(

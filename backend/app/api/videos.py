@@ -7,6 +7,7 @@ from datetime import timedelta
 from fastapi import APIRouter, Depends, HTTPException, Request
 from app.errors import crawler_not_running, validation_error
 from sqlalchemy import (
+    Integer,
     String,
     column,
     delete,
@@ -42,6 +43,8 @@ from app.models import (
     SiteCategoryLink,
     SystemCategory,
     VideoCache,
+    VideoCategory,
+    HiddenVideo,
 )
 from app.schemas import (
     AggregatedListResponse,
@@ -88,31 +91,39 @@ async def _disabled_site_ids(db: AsyncSession) -> list[int]:
     return [row[0] for row in result.all()]
 
 
-def _hidden_video_subquery(disabled_ids: list[int]):
-    """只能由禁用站点提供的视频子查询。"""
-    from sqlalchemy.orm import aliased
-
-    other = aliased(AggregatedSource)
-    return (
-        select(AggregatedSource.aggregated_video_id)
-        .where(AggregatedSource.site_id.in_(disabled_ids))
-        .where(
-            ~exists(
-                select(other.id).where(
-                    other.aggregated_video_id == AggregatedSource.aggregated_video_id,
-                    other.site_id.notin_(disabled_ids),
-                )
-            )
-        )
-        .distinct()
-    )
-
-
-# 隐藏集合缓存：禁用/启用站点时主动失效，另有 60 秒兜底 TTL
+# 隐藏集合缓存：禁用/启用站点时主动失效，另有 60 秒兜底 TTL。
+# 集合落在 hidden_videos 表中，避免每次列表都跑相关 NOT EXISTS 子查询。
 _hidden_cache: tuple[float, list[int]] | None = None
 _HIDDEN_CACHE_TTL = 60.0
-# 超过这个数量就退回子查询，避免 IN (...) 参数过多
-_HIDDEN_ID_LIMIT = 10_000
+_hidden_refresh_lock = asyncio.Lock()
+
+
+async def refresh_hidden_videos() -> None:
+    """Rebuild hidden_videos in its own short transaction."""
+    async with async_session_factory() as hidden_db:
+        await hidden_db.execute(text("DELETE FROM hidden_videos"))
+        await hidden_db.execute(
+            text(
+                """
+                INSERT INTO hidden_videos (video_id)
+                SELECT s.aggregated_video_id
+                FROM aggregated_sources s
+                WHERE s.site_id IN (
+                    SELECT id FROM sites WHERE enabled = false
+                )
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM aggregated_sources o
+                    WHERE o.aggregated_video_id = s.aggregated_video_id
+                      AND o.site_id NOT IN (
+                          SELECT id FROM sites WHERE enabled = false
+                      )
+                  )
+                GROUP BY s.aggregated_video_id
+                """
+            )
+        )
+        await hidden_db.commit()
 
 
 def invalidate_hidden_video_cache() -> None:
@@ -120,28 +131,23 @@ def invalidate_hidden_video_cache() -> None:
     _hidden_cache = None
 
 
-async def _hidden_video_filter(db: AsyncSession):
-    """禁用站点的隐藏过滤条件：id 列表（有缓存）或子查询；无禁用站点返回 None。"""
+async def _hidden_video_filter(db: AsyncSession) -> bool:
+    """确保 hidden_videos 新鲜；返回是否需要应用隐藏过滤。"""
     global _hidden_cache
 
     disabled_ids = await _disabled_site_ids(db)
     if not disabled_ids:
         _hidden_cache = None
-        return None
+        return False
 
     now = time.monotonic()
-    if _hidden_cache is not None and (now - _hidden_cache[0]) < _HIDDEN_CACHE_TTL:
-        hidden_ids = _hidden_cache[1]
-    else:
-        result = await db.execute(_hidden_video_subquery(disabled_ids))
-        hidden_ids = [row[0] for row in result.all()]
-        _hidden_cache = (now, hidden_ids)
+    if _hidden_cache is None or (now - _hidden_cache[0]) >= _HIDDEN_CACHE_TTL:
+        async with _hidden_refresh_lock:
+            if _hidden_cache is None or (time.monotonic() - _hidden_cache[0]) >= _HIDDEN_CACHE_TTL:
+                await refresh_hidden_videos()
+                _hidden_cache = (time.monotonic(), [])
 
-    if not hidden_ids:
-        return None
-    if len(hidden_ids) <= _HIDDEN_ID_LIMIT:
-        return hidden_ids
-    return _hidden_video_subquery(disabled_ids)
+    return True
 
 # ------------------------------------------------------------------
 # 分类禁用过滤：全局缓存（物化视图查询用）
@@ -363,6 +369,29 @@ async def _resolve_system_category_names(
         )
     )
     return {row[0] for row in enabled_rows.all()}
+
+
+async def _resolve_system_category_ids(
+    db: AsyncSession, category: str, expand_children: bool = True
+) -> set[int]:
+    """系统分类名 → 启用的分类 ID 集合（父分类自动展开子类）。"""
+    cat = (
+        await db.execute(
+            select(SystemCategory).where(SystemCategory.name == category).limit(1)
+        )
+    ).scalar_one_or_none()
+    if cat is None:
+        return set()
+    ids = {cat.id} if cat.enabled else set()
+    if expand_children and cat.parent_id is None:
+        children = await db.execute(
+            select(SystemCategory.id).where(
+                SystemCategory.parent_id == cat.id,
+                SystemCategory.enabled.is_(True),
+            )
+        )
+        ids |= {row[0] for row in children.all()}
+    return ids
 
 
 async def _resolve_remote_categories(
@@ -640,8 +669,14 @@ async def _query_aggregated_cache(
 
         # 禁用站点即隐藏：排除只由禁用站点提供的视频
         hidden = await _hidden_video_filter(db)
-        if hidden is not None:
-            base_query = base_query.where(AggregatedVideoV3.id.notin_(hidden))
+        if hidden:
+            base_query = base_query.where(
+                ~exists(
+                    select(HiddenVideo.video_id).where(
+                        HiddenVideo.video_id == AggregatedVideoV3.id
+                    )
+                )
+            )
 
         if site_id is not None:
             subq = (
@@ -651,20 +686,24 @@ async def _query_aggregated_cache(
             )
             base_query = base_query.where(AggregatedVideoV3.id.in_(subq))
 
-        # 分类过滤：视频级 system_category（聚合时按站点挂载关系投票算出）。
-        # 未分类 = 没有任何来源命中挂载关系，system_category 为 NULL。
+        # 分类过滤：新投影 video_categories；未分类 = 投影中没有行。
         if category:
             if category == UNCATEGORIZED_CATEGORY:
                 base_query = base_query.where(
-                    AggregatedVideoV3.system_category.is_(None)
+                    ~exists(
+                        select(VideoCategory.video_id).where(
+                            VideoCategory.video_id == AggregatedVideoV3.id
+                        )
+                    )
                 )
             else:
-                system_names = await _resolve_system_category_names(db, category)
-                if not system_names:
+                category_ids = await _resolve_system_category_ids(db, category)
+                if not category_ids:
                     return AggregatedListResponse(items=[], failed_sources=[])
-                base_query = base_query.where(
-                    AggregatedVideoV3.system_category.in_(system_names)
-                )
+                base_query = base_query.join(
+                    VideoCategory,
+                    VideoCategory.video_id == AggregatedVideoV3.id,
+                ).where(VideoCategory.category_id.in_(category_ids))
 
         kw = keyword.strip() if keyword else ""
         if kw:
@@ -717,6 +756,13 @@ async def _query_aggregated_cache(
             # 要整表排序（实测 136ms）；改写后走 index-only scan，0.5ms。
             order_by = [
                 AggregatedVideoV3.year.desc().nullslast(),
+                desc(AggregatedVideoV3.id),
+            ]
+        elif category and category != UNCATEGORIZED_CATEGORY:
+            # 与分类投影索引保持一致；否则 PostgreSQL 会用主表 updated 索引
+            # 扫描并逐行探测投影，分类页会慢一个数量级。
+            order_by = [
+                VideoCategory.latest_updated_at.desc().nullslast(),
                 desc(AggregatedVideoV3.id),
             ]
         else:
@@ -819,23 +865,23 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> HomeSectionsRespo
             key=lambda item: (item[1]["sort"], item[1]["id"]),
         )
     ]
-    system_to_home: dict[str, str] = {}
+    system_to_home: dict[int, str] = {}
     for name, info in system_by_name.items():
         if not info["enabled"]:
             continue
         if info["parent_id"] is None:
             if name in top_categories:
-                system_to_home[name] = name
+                system_to_home[info["id"]] = name
             continue
         home_category = top_by_id.get(info["parent_id"])
         if home_category is not None:
-            system_to_home[name] = home_category
+            system_to_home[info["id"]] = home_category
 
     if not system_to_home:
         return HomeSectionsResponse(sections=[])
 
     category_values = values(
-        column("system_name", String),
+        column("system_id", Integer),
         column("home_category", String),
     ).data(list(system_to_home.items())).alias("home_categories")
 
@@ -846,10 +892,11 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> HomeSectionsRespo
                 AggregatedVideoV3.title.label("title"),
                 AggregatedVideoV3.year.label("year"),
                 AggregatedVideoV3.poster_url.label("poster_url"),
-                AggregatedVideoV3.latest_updated_at.label("latest_updated_at"),
+                VideoCategory.latest_updated_at.label("latest_updated_at"),
                 category_values.c.home_category.label("category"),
             )
-            .where(AggregatedVideoV3.system_category == category_values.c.system_name)
+            .join(VideoCategory, VideoCategory.video_id == AggregatedVideoV3.id)
+            .where(VideoCategory.category_id == category_values.c.system_id)
             .where(
                 exists(
                     select(AggregatedSource.id)
@@ -862,12 +909,12 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> HomeSectionsRespo
             )
         )
         if null_timestamps:
-            query = query.where(AggregatedVideoV3.latest_updated_at.is_(None)).order_by(
+            query = query.where(VideoCategory.latest_updated_at.is_(None)).order_by(
                 AggregatedVideoV3.id.desc()
             )
         else:
-            query = query.where(AggregatedVideoV3.latest_updated_at.isnot(None)).order_by(
-                AggregatedVideoV3.latest_updated_at.desc(),
+            query = query.where(VideoCategory.latest_updated_at.isnot(None)).order_by(
+                VideoCategory.latest_updated_at.desc(),
                 AggregatedVideoV3.id.desc(),
             )
         lateral = query.limit(HOME_SECTION_SCAN_LIMIT).lateral()
@@ -1538,8 +1585,16 @@ async def video_detail(
     # 视频级系统分类：详情页据此展示「系统把它归到哪一类」
     system_category = None
     if req.title:
-        cat_query = select(AggregatedVideoV3.system_category).where(
-            AggregatedVideoV3.norm_title == normalize_title(req.title)
+        cat_query = (
+            select(SystemCategory.name)
+            .select_from(AggregatedVideoV3)
+            .outerjoin(
+                VideoCategory, VideoCategory.video_id == AggregatedVideoV3.id
+            )
+            .outerjoin(
+                SystemCategory, SystemCategory.id == VideoCategory.category_id
+            )
+            .where(AggregatedVideoV3.norm_title == normalize_title(req.title))
         )
         if req.year is None:
             cat_query = cat_query.where(AggregatedVideoV3.year.is_(None))
@@ -2484,28 +2539,36 @@ async def category_stats(db: AsyncSession = Depends(get_db)):
     hidden = await _hidden_video_filter(db)
 
     counts_query = (
-        select(AggregatedVideoV3.system_category, func.count())
-        .where(AggregatedVideoV3.system_category.isnot(None))
-        .group_by(AggregatedVideoV3.system_category)
+        select(SystemCategory.name, func.count())
+        .select_from(VideoCategory)
+        .join(SystemCategory, SystemCategory.id == VideoCategory.category_id)
+        .group_by(SystemCategory.name)
     )
-    uncategorized_query = (
-        select(func.count())
-        .select_from(AggregatedVideoV3)
-        .where(AggregatedVideoV3.system_category.is_(None))
-    )
-    if hidden is not None:
-        counts_query = counts_query.where(AggregatedVideoV3.id.notin_(hidden))
-        uncategorized_query = uncategorized_query.where(
-            AggregatedVideoV3.id.notin_(hidden)
+    total_query = select(func.count()).select_from(AggregatedVideoV3)
+    if hidden:
+        counts_query = counts_query.where(
+            ~exists(
+                select(HiddenVideo.video_id).where(
+                    HiddenVideo.video_id == VideoCategory.video_id
+                )
+            )
+        )
+        total_query = total_query.where(
+            ~exists(
+                select(HiddenVideo.video_id).where(
+                    HiddenVideo.video_id == AggregatedVideoV3.id
+                )
+            )
         )
 
     rows = await db.execute(counts_query)
     counts = {name: count for name, count in rows.all()}
-    uncategorized = (await db.execute(uncategorized_query)).scalar_one()
+    total = int((await db.execute(total_query)).scalar_one() or 0)
+    categorized = sum(counts.values())
     payload = {
         "counts": counts,
-        "uncategorized": uncategorized,
-        "total": sum(counts.values()) + uncategorized,
+        "uncategorized": max(total - categorized, 0),
+        "total": total,
     }
     _category_stats_cache = payload
     _category_stats_cache_ts = now

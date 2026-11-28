@@ -736,6 +736,19 @@ async def incrementally_update_aggregated_tables(
             await db.execute(src_table.insert(), source_rows)
             await db.commit()
 
+        from app.services.category_links import refresh_remote_source_counts
+
+        affected_sites = sorted(
+            {
+                int(s["site_id"])
+                for _, _, item, _ in sorted_items
+                for s in item["sources"]
+                if s.get("site_id") is not None
+            }
+        )
+        await refresh_remote_source_counts(db, affected_sites)
+        await db.commit()
+
         logger.info("增量聚合完成: videos=%d, sources=%d", len(sorted_items), sum(len(item["sources"]) for _, _, item, _ in sorted_items))
         return True
 
@@ -760,6 +773,9 @@ async def rebuild_aggregated_tables(db: AsyncSession) -> bool:
         if ok:
             # SQL 全量重建不参与投票，重建后统一回填视频级分类
             try:
+                from app.services.category_links import refresh_remote_source_counts
+
+                await refresh_remote_source_counts(db)
                 await backfill_video_categories(db)
                 await db.commit()
             except Exception as exc:

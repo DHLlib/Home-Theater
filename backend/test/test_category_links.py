@@ -19,6 +19,7 @@ from app.models import (
     SiteCategoryLink,
     SiteRemoteCategory,
     SystemCategory,
+    VideoCategory,
     _utcnow,
 )
 from app.schemas import SystemCategoryUpdate
@@ -97,6 +98,16 @@ async def _video(db, title, sources):
     return video
 
 
+async def _video_category_name(db, video_id: int) -> str | None:
+    return (
+        await db.execute(
+            select(SystemCategory.name)
+            .join(VideoCategory, VideoCategory.category_id == SystemCategory.id)
+            .where(VideoCategory.video_id == video_id)
+        )
+    ).scalar_one_or_none()
+
+
 @pytest.mark.asyncio
 async def test_attach_and_detach_recompute_video(db_session):
     await _site(db_session)
@@ -115,7 +126,7 @@ async def test_attach_and_detach_recompute_video(db_session):
     await db_session.refresh(video)
 
     assert affected == 1
-    assert video.system_category == "动作片"
+    assert await _video_category_name(db_session, video.id) == "动作片"
 
     touched = await category_links.detach_links(
         db_session, [{"site_id": 1, "remote_id": "6"}]
@@ -124,7 +135,7 @@ async def test_attach_and_detach_recompute_video(db_session):
     await category_links.attach_affected_videos(db_session, touched)
     await db_session.commit()
     await db_session.refresh(video)
-    assert video.system_category is None
+    assert await _video_category_name(db_session, video.id) is None
 
 
 @pytest.mark.asyncio
@@ -224,7 +235,7 @@ async def test_delete_category_sets_videos_null_without_revote(db_session):
     await db_session.refresh(video)
     assert result["links_removed"] == 1
     assert result["videos_reset"] == 1
-    assert video.system_category is None
+    assert await _video_category_name(db_session, video.id) is None
 
 
 @pytest.mark.asyncio
@@ -254,7 +265,7 @@ async def test_rename_keeps_link_and_repoints_video(db_session):
             )
         )
     ).scalar_one()
-    assert video.system_category == "武打片"
+    assert await _video_category_name(db_session, video.id) == "武打片"
     assert link.system_category_id == action.id
 
 
@@ -370,7 +381,7 @@ async def test_category_settings_api_overview_attach_and_detach(db_session):
 
         assert await process_next_job(db_session) is True
         await db_session.refresh(video)
-        assert video.system_category == "动作片"
+        assert await _video_category_name(db_session, video.id) == "动作片"
 
         job_status = await client.get(f"/api/category-settings/jobs/{job_id}")
         assert job_status.status_code == 200
@@ -390,4 +401,4 @@ async def test_category_settings_api_overview_attach_and_detach(db_session):
         assert detached.status_code == 200, detached.text
         assert detached.json()["unlinked"] == 1
         await db_session.refresh(video)
-        assert video.system_category is None
+        assert await _video_category_name(db_session, video.id) is None

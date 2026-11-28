@@ -12,18 +12,22 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from sqlalchemy import delete, exists, func, select, text, tuple_
+from sqlalchemy import delete, exists, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    AggregatedSource,
     AggregatedVideoV3,
     Site,
     SiteCategoryLink,
     SiteRemoteCategory,
     SystemCategory,
+    VideoCategory,
     _utcnow,
+)
+from app.services.video_category_projection import (
+    rebuild_all,
+    recompute_for_site_remotes,
 )
 
 _WS = re.compile(r"\s+")
@@ -95,10 +99,11 @@ def pick_system_category(
     if not votes:
         return None
     order = sort_order or {}
-    return max(
+    # Match the SQL projection: count DESC, sort ASC, name ASC.
+    return sorted(
         votes.items(),
-        key=lambda kv: (kv[1], -order.get(kv[0], 10**6), kv[0]),
-    )[0]
+        key=lambda kv: (-kv[1], order.get(kv[0], 10**6), kv[0]),
+    )[0][0]
 
 
 # 同一视频的多个来源都挂到不同小类时只保留一个；相关子查询也用于全量回填。
@@ -120,89 +125,21 @@ async def recompute_videos_for_site_remotes(
     site_id: int,
     remote_ids: list[str],
 ) -> int:
-    """只重算「该站点这些远程分类」涉及的视频，不扫全库。
-
-    先用一次集合查询算出每个受影响视频的胜出分类，再一次性 UPDATE；
-    避免逐视频执行相关子查询（大分类会从几十秒降到秒级）。
-    """
-    ids = [str(remote_id) for remote_id in remote_ids if remote_id is not None]
-    numeric_ids = sorted({int(remote_id) for remote_id in ids if remote_id.isdigit()})
-    if not numeric_ids:
-        return 0
-    result = await db.execute(
-        text(
-            """
-            WITH affected AS MATERIALIZED (
-                SELECT DISTINCT s.aggregated_video_id AS video_id
-                FROM aggregated_sources s
-                WHERE s.site_id = :site_id
-                  AND s.type_id = ANY(CAST(:remote_ids AS integer[]))
-            ),
-            links AS (
-                SELECT site_id, remote_id::integer AS remote_id, system_category_id
-                FROM site_category_links
-                WHERE remote_id ~ '^[0-9]+$'
-            ),
-            votes AS (
-                SELECT s.aggregated_video_id AS video_id,
-                       sc.name AS name,
-                       sc.sort AS sort,
-                       count(*) AS vote_count
-                FROM affected a
-                JOIN aggregated_sources s
-                  ON s.aggregated_video_id = a.video_id
-                JOIN links l
-                  ON l.site_id = s.site_id
-                 AND l.remote_id = s.type_id
-                JOIN system_categories sc ON sc.id = l.system_category_id
-                GROUP BY s.aggregated_video_id, sc.id, sc.name, sc.sort
-            ),
-            picked AS MATERIALIZED (
-                SELECT DISTINCT ON (video_id) video_id, name
-                FROM votes
-                ORDER BY video_id, vote_count DESC, sort ASC, name ASC
-            )
-            UPDATE aggregated_videos v
-            SET system_category = picked.name
-            FROM affected a
-            LEFT JOIN picked ON picked.video_id = a.video_id
-            WHERE v.id = a.video_id
-              AND v.system_category IS DISTINCT FROM picked.name
-            """
-        ),
-        {"site_id": site_id, "remote_ids": numeric_ids},
-    )
-    return int(result.rowcount or 0)
+    """重算受影响视频的稀疏分类投影，不再重写 aggregated_videos 宽表。"""
+    return await recompute_for_site_remotes(db, site_id, remote_ids)
 
 
 async def backfill_video_categories(db: AsyncSession) -> int:
-    """给没有任何视频级分类的行按当前挂载关系回填。
-
-    只在全量重建聚合表后调用；启动时不再全量回填，避免把用户删除分类后
-    置空的视频又算回去。
-    """
-    result = await db.execute(
-        text(
-            f"""
-            UPDATE aggregated_videos v
-            SET system_category = ({_VOTE_SUBQUERY})
-            WHERE v.system_category IS NULL
-              AND EXISTS (
-                  SELECT 1 FROM aggregated_sources s
-                  WHERE s.aggregated_video_id = v.id
-              )
-            """
-        )
-    )
-    return int(result.rowcount or 0)
+    """全量重建后重建视频分类投影。"""
+    return await rebuild_all(db)
 
 
 async def category_counts(db: AsyncSession) -> list[dict]:
     """系统分类 + 视频数 + 已挂载远程分类数（用于左树）。"""
     video_count = (
         select(func.count())
-        .select_from(AggregatedVideoV3)
-        .where(AggregatedVideoV3.system_category == SystemCategory.name)
+        .select_from(VideoCategory)
+        .where(VideoCategory.category_id == SystemCategory.id)
         .correlate(SystemCategory)
         .scalar_subquery()
     )
@@ -261,10 +198,10 @@ async def category_summary(db: AsyncSession) -> dict:
     ).scalar_one()
     uncategorized = (
         await db.execute(
-            select(func.count())
-            .select_from(AggregatedVideoV3)
-            .where(AggregatedVideoV3.system_category.is_(None))
+            select(func.count()).select_from(AggregatedVideoV3)
         )
+    ).scalar_one() - (
+        await db.execute(select(func.count()).select_from(VideoCategory))
     ).scalar_one()
     linked = (
         await db.execute(select(func.count()).select_from(SiteCategoryLink))
@@ -356,50 +293,19 @@ async def list_remote_categories(db: AsyncSession) -> list[dict]:
     ).all()
     latest = {site_id: seen for site_id, seen in latest_rows}
 
-    # 只统计快照里出现的 (site_id, type_id)，避免对 1800 万来源全表 GROUP BY。
-    usage_pairs = sorted(
-        {
-            (remote.site_id, int(remote.remote_id))
-            for remote, *_ in rows
-            if str(remote.remote_id).isdigit()
-        }
-    )
-    usage_rows = (
-        await db.execute(
-            select(
-                AggregatedSource.site_id,
-                AggregatedSource.type_id,
-                func.count(),
-            )
-            .where(
-                AggregatedSource.type_id.isnot(None),
-                tuple_(
-                    AggregatedSource.site_id,
-                    AggregatedSource.type_id,
-                ).in_(usage_pairs),
-            )
-            .group_by(AggregatedSource.site_id, AggregatedSource.type_id)
-        )
-    ).all() if usage_pairs else []
-    usage = {
-        (site_id, str(type_id)): int(sources or 0)
-        for site_id, type_id, sources in usage_rows
-    }
-
-    # 样例标题只对「已挂载」行按需查；远程分类多时逐个类名取样例会拖慢整页。
-    # 数据量小的站点仍全量取，保留可读性。
-    sample_ids_by_site: dict[int, list[str]] = {}
-    sample_all = len(rows) <= 200
-    for remote, _site_name, _site_enabled, category_id, _category_name in rows:
-        if sample_all or category_id is not None:
-            sample_ids_by_site.setdefault(remote.site_id, []).append(remote.remote_id)
+    # 样例标题只对小型快照按需查；远程分类多时逐个类别做 LATERAL 查询会拖到
+    # 数秒。大列表直接返回空 samples，由前端展示「—」。
     samples_by_site: dict[int, dict[str, list[str]]] = {}
-    for site_id, remote_ids in sample_ids_by_site.items():
-        samples_by_site[site_id] = await _sample_titles(db, site_id, remote_ids)
+    if len(rows) <= 200:
+        sample_ids_by_site: dict[int, list[str]] = {}
+        for remote, _site_name, _site_enabled, _category_id, _category_name in rows:
+            sample_ids_by_site.setdefault(remote.site_id, []).append(remote.remote_id)
+        for site_id, remote_ids in sample_ids_by_site.items():
+            samples_by_site[site_id] = await _sample_titles(db, site_id, remote_ids)
 
     items: list[dict] = []
     for remote, site_name, site_enabled, category_id, category_name in rows:
-        sources = usage.get((remote.site_id, str(remote.remote_id)), 0)
+        sources = int(remote.source_count or 0)
         samples = samples_by_site.get(remote.site_id, {}).get(remote.remote_id, [])
         items.append(
             {
@@ -420,6 +326,46 @@ async def list_remote_categories(db: AsyncSession) -> list[dict]:
             }
         )
     return items
+
+
+async def refresh_remote_source_counts(
+    db: AsyncSession, site_ids: list[int] | None = None
+) -> int:
+    """Refresh the denormalized source_count read model for remote categories."""
+    site_filter = ""
+    params: dict = {}
+    if site_ids:
+        params["site_ids"] = sorted({int(site_id) for site_id in site_ids})
+        site_filter = "AND rc.site_id = ANY(CAST(:site_ids AS integer[]))"
+    await db.execute(
+        text(
+            f"""
+            UPDATE site_remote_categories rc
+            SET source_count = 0
+            WHERE TRUE {site_filter}
+            """
+        ),
+        params,
+    )
+    result = await db.execute(
+        text(
+            f"""
+            UPDATE site_remote_categories rc
+            SET source_count = c.cnt
+            FROM (
+                SELECT site_id, type_id, count(*) AS cnt
+                FROM aggregated_sources
+                WHERE type_id IS NOT NULL
+                GROUP BY site_id, type_id
+            ) c
+            WHERE rc.site_id = c.site_id
+              AND rc.remote_id = c.type_id::text
+              {site_filter}
+            """
+        ),
+        params,
+    )
+    return int(result.rowcount or 0)
 
 
 async def refresh_site_remote_categories(db: AsyncSession, site: Site) -> dict:
@@ -528,8 +474,8 @@ async def attach_links(
         if category.parent_id is None:
             raise ValueError("只能挂到小类，不能挂到大类")
 
-    remote_names = {
-        (row.site_id, row.remote_id): row.name
+    remote_by_key = {
+        (row.site_id, row.remote_id): row
         for row in (
             await db.execute(
                 select(SiteRemoteCategory).where(
@@ -545,11 +491,13 @@ async def attach_links(
         site_id = int(item["site_id"])
         remote_id = str(item["remote_id"])
         category_id = int(item["system_category_id"])
+        remote = remote_by_key.get((site_id, remote_id))
         values.append(
             {
                 "site_id": site_id,
                 "remote_id": remote_id,
-                "remote_name": remote_names.get((site_id, remote_id)),
+                "remote_name": remote.name if remote is not None else None,
+                "remote_category_id": remote.id if remote is not None else None,
                 "system_category_id": category_id,
             }
         )
@@ -560,6 +508,7 @@ async def attach_links(
         set_={
             "system_category_id": stmt.excluded.system_category_id,
             "remote_name": stmt.excluded.remote_name,
+            "remote_category_id": stmt.excluded.remote_category_id,
         },
     )
     await db.execute(stmt)

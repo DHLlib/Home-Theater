@@ -43,6 +43,8 @@ async def _make_site(db, site_id: int, enabled: bool = True) -> Site:
 
 async def _add_video(db, title, year, sources, system_category=None):
     """sources: list of (site_id, original_id, type_id, type_name)。"""
+    # Flush pending system categories before the projection trigger runs.
+    await db.flush()
     video = AggregatedVideoV3(
         title=title,
         year=year,

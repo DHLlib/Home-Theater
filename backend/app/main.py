@@ -535,8 +535,10 @@ async def lifespan(app: FastAPI):
         recover_jobs,
         run_category_link_worker,
     )
+    from app.services.video_category_projection import ensure_projection_trigger
 
     async with async_session_factory() as db:
+        await ensure_projection_trigger(db)
         await recover_jobs(db)
     category_queue_task = asyncio.create_task(
         run_category_link_worker(async_session_factory)
