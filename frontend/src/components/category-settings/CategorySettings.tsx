@@ -148,6 +148,7 @@ export default function CategorySettings() {
   const [parentExpanded, setParentExpanded] = useState<Set<string>>(new Set());
   const [checked, setChecked] = useState<Set<string>>(new Set());
   const [attachedChecked, setAttachedChecked] = useState<Set<string>>(new Set());
+  const [attachedExpanded, setAttachedExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [adding, setAdding] = useState<Adding>(null);
   const [addName, setAddName] = useState("");
@@ -231,6 +232,12 @@ export default function CategorySettings() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    // 切换分类时默认收起已挂载列表，避免长列表挡住可挂载区域。
+    setAttachedExpanded(false);
+    setAttachedChecked(new Set());
+  }, [selectedId]);
 
   useEffect(() => {
     if (adding) {
@@ -683,6 +690,18 @@ export default function CategorySettings() {
     }
   };
 
+  const toggleAttached = () => {
+    if (attachedExpanded) {
+      // 收起时清掉隐藏列表里的选择，避免批量操作不可见。
+      setAttachedChecked(new Set());
+    }
+    setAttachedExpanded((value) => !value);
+  };
+
+  const toggleAttachedOne = (item: RemoteCategoryItem) => {
+    toggleStringSet(setAttachedChecked, remoteKey(item));
+  };
+
   const detachSelected = async () => {
     const items = attached.filter((item) => attachedChecked.has(remoteKey(item)));
     if (!items.length || busy) return;
@@ -1079,84 +1098,105 @@ export default function CategorySettings() {
 
               <div className="cat-detail-scroll" ref={detailScrollRef}>
                 <div className="cat-attached">
-                  <div className="cat-section-head">
+                  <button
+                    type="button"
+                    className="cat-section-head cat-section-toggle"
+                    aria-expanded={attachedExpanded}
+                    aria-controls="cat-attached-body"
+                    onClick={toggleAttached}
+                  >
+                    <svg
+                      className={`cat-chev${attachedExpanded ? " is-open" : ""}`}
+                      viewBox="0 0 16 16"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.7"
+                      strokeLinecap="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M6 3.5l4.5 4.5L6 12.5" />
+                    </svg>
                     <span className="cat-section-title">已挂载</span>
                     <span className="cat-section-count">{attached.length}</span>
                     {attached.length > 0 && (
                       <span className="cat-section-hint">来自不同站点，可分别解除</span>
                     )}
-                  </div>
-                  {attachedChecked.size > 0 && (
-                    <div className="cat-bulk">
-                      <span>
-                        已选 <b>{attachedChecked.size}</b> 项
-                      </span>
-                      <button
-                        type="button"
-                        className="cat-text-btn"
-                        onClick={() => void detachSelected()}
-                        disabled={busy}
-                      >
-                        解除挂载
-                      </button>
-                    </div>
-                  )}
-                  {attached.length === 0 ? (
-                    <div className="cat-empty">
-                      <svg
-                        className="cat-empty-icon"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M10 13.5l4-4" />
-                        <path d="M8.2 15.3l-1.4 1.4a3.4 3.4 0 01-4.8-4.8l3.1-3.1a3.4 3.4 0 014.8 0" />
-                        <path d="M15.8 8.7l1.4-1.4a3.4 3.4 0 014.8 4.8l-3.1 3.1a3.4 3.4 0 01-4.8 0" />
-                      </svg>
-                      <div className="cat-empty-title">还没有挂载远程分类</div>
-                      <div className="cat-empty-text">
-                        从下方按站点勾选，挂到「{selectedCategory.name}」。即使 0 内容，它也会出现在首页分类栏。
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="cat-attached-list">
-                      {attached.map((item) => (
-                        <div className="cat-attached-row" key={remoteKey(item)}>
-                          <input
-                            type="checkbox"
-                            checked={attachedChecked.has(remoteKey(item))}
-                            onChange={() =>
-                              toggleStringSet(setAttachedChecked, remoteKey(item))
-                            }
-                            aria-label={`选择 ${item.site_name} ${item.name}`}
-                          />
-                          <div className="cat-attached-main">
-                            <div className="cat-attached-line">
-                              <span className="cat-site-badge">{item.site_name}</span>
-                              <span className="cat-remote-name">{item.name}</span>
-                              <span className="cat-attached-sample">
-                                {item.samples[0] ?? ""}
-                              </span>
-                              {item.stale && <span className="cat-stale">站点已不返回</span>}
+                  </button>
+                  <div id="cat-attached-body" hidden={!attachedExpanded}>
+                    {attachedExpanded && (
+                      <>
+                        {attachedChecked.size > 0 && (
+                          <div className="cat-bulk">
+                            <span>
+                              已选 <b>{attachedChecked.size}</b> 项
+                            </span>
+                            <button
+                              type="button"
+                              className="cat-text-btn"
+                              onClick={() => void detachSelected()}
+                              disabled={busy}
+                            >
+                              解除挂载
+                            </button>
+                          </div>
+                        )}
+                        {attached.length === 0 ? (
+                          <div className="cat-empty">
+                            <svg
+                              className="cat-empty-icon"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M10 13.5l4-4" />
+                              <path d="M8.2 15.3l-1.4 1.4a3.4 3.4 0 01-4.8-4.8l3.1-3.1a3.4 3.4 0 014.8 0" />
+                              <path d="M15.8 8.7l1.4-1.4a3.4 3.4 0 014.8 4.8l-3.1 3.1a3.4 3.4 0 01-4.8 0" />
+                            </svg>
+                            <div className="cat-empty-title">还没有挂载远程分类</div>
+                            <div className="cat-empty-text">
+                              从下方按站点勾选，挂到「{selectedCategory.name}」。即使 0 内容，它也会出现在首页分类栏。
                             </div>
                           </div>
-                          <span className="cat-remote-count">{fmt(item.sources)} 条</span>
-                          <button
-                            type="button"
-                            className="cat-text-btn"
-                            onClick={() => void detachOne(item)}
-                            disabled={busy}
-                          >
-                            解除
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        ) : (
+                          <div className="cat-attached-list">
+                            {attached.map((item) => (
+                              <div className="cat-attached-row" key={remoteKey(item)}>
+                                <input
+                                  type="checkbox"
+                                  checked={attachedChecked.has(remoteKey(item))}
+                                  onChange={() => toggleAttachedOne(item)}
+                                  aria-label={`选择 ${item.site_name} ${item.name}`}
+                                />
+                                <div className="cat-attached-main">
+                                  <div className="cat-attached-line">
+                                    <span className="cat-site-badge">{item.site_name}</span>
+                                    <span className="cat-remote-name">{item.name}</span>
+                                    <span className="cat-attached-sample">
+                                      {item.samples[0] ?? ""}
+                                    </span>
+                                    {item.stale && <span className="cat-stale">站点已不返回</span>}
+                                  </div>
+                                </div>
+                                <span className="cat-remote-count">{fmt(item.sources)} 条</span>
+                                <button
+                                  type="button"
+                                  className="cat-text-btn"
+                                  onClick={() => void detachOne(item)}
+                                  disabled={busy}
+                                >
+                                  解除
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <div className="cat-available">
