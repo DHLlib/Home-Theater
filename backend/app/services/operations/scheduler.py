@@ -27,6 +27,7 @@ from app.config import settings
 from app.constants import (
     BATCH_PROBE_CONCURRENCY,
     BATCH_PROBE_TIMEOUT,
+    CHANNEL_PRIORITY_SCHEDULED,
     CRAWLER_FILL_VIDEOLIST_HOUR,
     CRAWLER_FILL_VIDEOLIST_MINUTE,
 )
@@ -35,6 +36,7 @@ from app.models import AppConfig, Site, SiteHealthCounter, SiteProbeLog, _utcnow
 from app.services.playback import playback_guard
 from app.services.ingest.crawler import Crawler
 from app.services.sources.health import ProbeResult, probe
+from app.services.operations.channel import get_channel_limiter
 from app.services.operations.maintenance import maintenance_coordinator
 from app.services.shared.notify_sender import Event, notify_sender
 
@@ -214,7 +216,12 @@ async def _tick_site_maintenance(force: bool = False) -> None:
 
     async def _run(site: Site, health_due: bool, update_due: bool) -> None:
         async with semaphore:
-            log_entry = await _maintain_one_site(site, health_due, update_due, now)
+            async with get_channel_limiter().slot(
+                priority=CHANNEL_PRIORITY_SCHEDULED, label="health.probe"
+            ):
+                log_entry = await _maintain_one_site(
+                    site, health_due, update_due, now
+                )
             if log_entry is not None:
                 probe_logs.append(log_entry)
 

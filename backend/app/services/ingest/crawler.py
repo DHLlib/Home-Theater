@@ -34,6 +34,10 @@ from app.constants import (
     CRAWLER_BATCH_INSERT_SIZE,
     CRAWLER_BATCH_VIDEOLIST_SIZE,
     CRAWLER_INCREMENTAL_MAX_PAGES,
+    CHANNEL_PRIORITY_BOOTSTRAP,
+    CHANNEL_PRIORITY_FILL,
+    CHANNEL_PRIORITY_FULL,
+    CHANNEL_PRIORITY_SCHEDULED,
     CRAWLER_BOOTSTRAP_SITE_CONCURRENCY,
     CRAWLER_PAGE_CONCURRENCY,
     CRAWLER_VIDEOLIST_BATCH_SIZE,
@@ -49,6 +53,7 @@ from app.services.catalog.aggregator import (
     refresh_aggregated_view,
     release_operation_lock,
 )
+from app.services.operations.channel import get_channel_limiter
 from app.services.operations.tasks import TaskTracker
 from app.services.ingest.crawler_fetch import (
     build_detail_entry,
@@ -338,6 +343,7 @@ class Crawler:
             return {"state": "failed", "error": "站点不存在", "details": {"sites": []}}
 
         semaphore = asyncio.Semaphore(CRAWLER_BOOTSTRAP_SITE_CONCURRENCY)
+        channel = get_channel_limiter()
         results: list[dict] = []
         completed = 0
         total = len(sites)
@@ -348,13 +354,16 @@ class Crawler:
         async def _bootstrap_one(site: Site) -> None:
             nonlocal completed
             async with semaphore:
-                if tracker is not None:
-                    await tracker.start(site.id, site_name=site.name)
-                ok = False
-                if self._running and not _stop_requested(stop_event):
-                    ok = await self._crawl_site_full(site, stop_event=stop_event)
-                if tracker is not None:
-                    await tracker.finish(
+                async with channel.slot(
+                    priority=CHANNEL_PRIORITY_BOOTSTRAP, label="site.bootstrap"
+                ):
+                    if tracker is not None:
+                        await tracker.start(site.id, site_name=site.name)
+                    ok = False
+                    if self._running and not _stop_requested(stop_event):
+                        ok = await self._crawl_site_full(site, stop_event=stop_event)
+                    if tracker is not None:
+                        await tracker.finish(
                         site.id,
                         "cancelled"
                         if _stop_requested(stop_event)
@@ -414,6 +423,7 @@ class Crawler:
         if not sites:
             return []
         semaphore = asyncio.Semaphore(2)
+        channel = get_channel_limiter()
         total = len(sites)
         results: list[dict] = []
         completed = 0
@@ -427,19 +437,22 @@ class Crawler:
                 completed += 1
                 return
             async with semaphore:
-                if tracker is not None:
-                    await tracker.start(site.id, site_name=site.name)
-                ok = await self._crawl_site_full(site, stop_event=stop_event)
-                if tracker is not None:
-                    await tracker.finish(
-                        site.id,
-                        "cancelled"
-                        if _stop_requested(stop_event)
-                        else ("done" if ok else "failed"),
-                        error="已取消" if _stop_requested(stop_event) else (
-                            None if ok else "站点刮削失败"
-                        ),
-                    )
+                async with channel.slot(
+                    priority=CHANNEL_PRIORITY_FULL, label="crawl.full"
+                ):
+                    if tracker is not None:
+                        await tracker.start(site.id, site_name=site.name)
+                    ok = await self._crawl_site_full(site, stop_event=stop_event)
+                    if tracker is not None:
+                        await tracker.finish(
+                            site.id,
+                            "cancelled"
+                            if _stop_requested(stop_event)
+                            else ("done" if ok else "failed"),
+                            error="已取消" if _stop_requested(stop_event) else (
+                                None if ok else "站点刮削失败"
+                            ),
+                        )
             results.append({"site_id": site.id, "site_name": site.name, "ok": ok})
             completed += 1
             if progress is not None:
@@ -470,11 +483,14 @@ class Crawler:
                 return {"state": "skipped", "error": f"站点 {site_id} 不存在"}
 
             tracker = TaskTracker(self._db_factory, job_id, "crawl.incremental") if job_id else None
-            if tracker is not None:
-                await tracker.start(site.id, site_name=site.name, progress_total=1)
-            completed = await self._crawl_site_incremental(
-                site, stop_event=stop_event
-            )
+            async with get_channel_limiter().slot(
+                priority=CHANNEL_PRIORITY_SCHEDULED, label="crawl.incremental"
+            ):
+                if tracker is not None:
+                    await tracker.start(site.id, site_name=site.name, progress_total=1)
+                completed = await self._crawl_site_incremental(
+                    site, stop_event=stop_event
+                )
         except SourceChallengeError as exc:
             # 人机校验是站点级信号：本轮直接中止，等下一轮调度重试，
             # 不能按分类/页逐个硬试
@@ -671,47 +687,51 @@ class Crawler:
                     return fill_status_tracker.snapshot()
 
                 semaphore = asyncio.Semaphore(2)
+                channel = get_channel_limiter()
 
                 async def _fill_one(site: Site) -> None:
                     async with semaphore:
-                        if tracker is not None:
-                            await tracker.start(site.id, site_name=site.name)
-                        try:
-                            await self._fill_site(site, affected_all)
-                        except Exception as exc:
+                        async with channel.slot(
+                            priority=CHANNEL_PRIORITY_FILL, label="detail.fill"
+                        ):
                             if tracker is not None:
-                                await tracker.finish(
-                                    site.id, "failed", error=str(exc)
+                                await tracker.start(site.id, site_name=site.name)
+                            try:
+                                await self._fill_site(site, affected_all)
+                            except Exception as exc:
+                                if tracker is not None:
+                                    await tracker.finish(
+                                        site.id, "failed", error=str(exc)
+                                    )
+                                raise
+                            if tracker is not None:
+                                info = next(
+                                    (
+                                        item
+                                        for item in fill_status_tracker.snapshot()["sites"]
+                                        if item["site_id"] == site.id
+                                    ),
+                                    None,
                                 )
-                            raise
-                        if tracker is not None:
-                            info = next(
-                                (
-                                    item
-                                    for item in fill_status_tracker.snapshot()["sites"]
-                                    if item["site_id"] == site.id
-                                ),
-                                None,
-                            )
-                            site_state = info["state"] if info else "failed"
-                            task_state = {
-                                "done": "done",
-                                "partial": "partial",
-                                "blocked": "partial",
-                                "failed": "failed",
-                            }.get(site_state, "failed")
-                            if _stop_requested(stop_event):
-                                task_state = "cancelled"
-                            await tracker.finish(
-                                site.id,
-                                task_state,
-                                error=(
-                                    "已取消"
-                                    if _stop_requested(stop_event)
-                                    else (info.get("error") if info else "补全失败")
-                                ),
-                                details=dict(info or {}),
-                            )
+                                site_state = info["state"] if info else "failed"
+                                task_state = {
+                                    "done": "done",
+                                    "partial": "partial",
+                                    "blocked": "partial",
+                                    "failed": "failed",
+                                }.get(site_state, "failed")
+                                if _stop_requested(stop_event):
+                                    task_state = "cancelled"
+                                await tracker.finish(
+                                    site.id,
+                                    task_state,
+                                    error=(
+                                        "已取消"
+                                        if _stop_requested(stop_event)
+                                        else (info.get("error") if info else "补全失败")
+                                    ),
+                                    details=dict(info or {}),
+                                )
 
                 outcomes = await asyncio.gather(
                     *[_fill_one(s) for s in sites], return_exceptions=True

@@ -641,11 +641,20 @@ export interface MaintenanceQueueSummary {
   queued: number;
 }
 
+export interface MaintenanceChannelSummary {
+  limit: number;
+  active: number;
+  waiting: number;
+  active_labels: Record<string, number>;
+  waiting_by_priority: Record<string, number>;
+}
+
 export interface MaintenanceOverview {
   sites: SiteMaintenanceStatus[];
   jobs: MaintenanceJob[];
   schedules: MaintenanceScheduleSnapshot;
   queue: MaintenanceQueueSummary;
+  channel: MaintenanceChannelSummary;
 }
 
 // ===== SystemCategory: 系统分类（父子层级）=====

@@ -511,11 +511,20 @@ class MaintenanceQueueSummary(BaseModel):
     queued: int = 0
 
 
+class MaintenanceChannelSummary(BaseModel):
+    limit: int = 0
+    active: int = 0
+    waiting: int = 0
+    active_labels: dict[str, int] = Field(default_factory=dict)
+    waiting_by_priority: dict[str, int] = Field(default_factory=dict)
+
+
 class MaintenanceOverview(BaseModel):
     sites: list[SiteMaintenanceStatus] = Field(default_factory=list)
     jobs: list[MaintenanceJobOut] = Field(default_factory=list)
     schedules: dict = Field(default_factory=dict)
     queue: MaintenanceQueueSummary = Field(default_factory=MaintenanceQueueSummary)
+    channel: MaintenanceChannelSummary = Field(default_factory=MaintenanceChannelSummary)
 
 
 # ===== AC-026: 智能分类映射 Schema =====

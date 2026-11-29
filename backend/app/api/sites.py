@@ -14,7 +14,12 @@ import json
 
 import app.services.operations.scheduler as scheduler_module
 
-from app.constants import BATCH_PROBE_LIMIT, BATCH_PROBE_CONCURRENCY, BATCH_PROBE_TIMEOUT
+from app.constants import (
+    BATCH_PROBE_CONCURRENCY,
+    BATCH_PROBE_LIMIT,
+    BATCH_PROBE_TIMEOUT,
+    CHANNEL_PRIORITY_INTERACTIVE,
+)
 from app.schemas import (
     SiteCreate, SitePatch, BatchCheckItem, BatchCheckResult, BatchCheckResponse,
     BatchAddItem, BatchAddResult, BatchAddResponse,
@@ -22,6 +27,7 @@ from app.schemas import (
     SiteExportOut, SiteExportSite, SiteExportMapping,
     SiteImportIn, SiteImportResult,
 )
+from app.services.operations.channel import get_channel_limiter
 from app.services.sources.health import probe as health_probe
 from app.services.sites.site_urls import site_name_key, site_url_key
 from app.services.catalog.category_links import refresh_site_remote_categories
@@ -408,7 +414,10 @@ async def batch_check(
 
     async def _check_with_limit(item: BatchCheckItem) -> BatchCheckResult:
         async with _SEM:
-            return await _check_one(item, existing_url_keys)
+            async with get_channel_limiter().slot(
+                priority=CHANNEL_PRIORITY_INTERACTIVE, label="batch.check"
+            ):
+                return await _check_one(item, existing_url_keys)
 
     results = await asyncio.gather(*[_check_with_limit(item) for item in items])
     logger.info(

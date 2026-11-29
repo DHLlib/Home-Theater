@@ -881,6 +881,14 @@ export default function Ops() {
         {activeJobs.length > 0 && (
           <div className="ops-queue-summary" aria-label="任务调度摘要">
             <span className="ops-queue-summary-title">任务调度</span>
+            {overview?.channel && (
+              <span className="ops-queue-summary-item is-active">
+                采集通道 {overview.channel.active}/{overview.channel.limit}
+                {overview.channel.waiting > 0
+                  ? ` · 等待 ${overview.channel.waiting}`
+                  : ""}
+              </span>
+            )}
             <span className="ops-queue-summary-item is-active">
               运行中 {activeJobs.filter((job) => job.state === "running").length}
             </span>

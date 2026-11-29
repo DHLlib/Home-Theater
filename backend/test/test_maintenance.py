@@ -695,7 +695,7 @@ async def test_overview_combines_sources(db_session, coordinator, monkeypatch):
         assert resp.status_code == 200
         data = resp.json()
 
-    assert set(data) == {"sites", "jobs", "schedules", "queue"}
+    assert set(data) == {"sites", "jobs", "schedules", "queue", "channel"}
     assert data["schedules"]["health_interval_seconds"] == 300
     assert len(data["sites"]) == 1
     s = data["sites"][0]
@@ -759,6 +759,8 @@ async def test_overview_empty_when_no_sites(db_session, coordinator, monkeypatch
     assert data["sites"] == []
     assert isinstance(data["jobs"], list)
     assert data["queue"] == {"active": 0, "running": 0, "waiting": 0, "queued": 0}
+    assert data["channel"]["limit"] > 0
+    assert data["channel"]["active"] == 0
     assert "sites" in data["schedules"]
 
 

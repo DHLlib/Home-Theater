@@ -17,6 +17,7 @@ from app.constants import MAINTENANCE_LIST_LIMIT_MAX
 from app.db import get_db
 from app.models import AppConfig, Site, SiteHealthCounter, SiteProbeLog
 from app.schemas import (
+    MaintenanceChannelSummary,
     MaintenanceJobCreate,
     MaintenanceJobOut,
     MaintenanceOverview,
@@ -25,6 +26,7 @@ from app.schemas import (
     SiteMaintenanceStatus,
 )
 from app.services.operations.maintenance import JobContext, maintenance_coordinator
+from app.services.operations.channel import channel_snapshot
 from app.services.operations.tasks import list_tasks
 
 router = APIRouter(prefix="/maintenance", tags=["maintenance"])
@@ -324,4 +326,5 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
         jobs=[MaintenanceJobOut(**job) for job in jobs],
         schedules=schedules,
         queue=queue,
+        channel=MaintenanceChannelSummary(**channel_snapshot()),
     )
