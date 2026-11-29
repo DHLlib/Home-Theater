@@ -1,5 +1,5 @@
 import { get, post, put, patch, del, ApiError } from "./client";
-import type { Site, ProbeResult, SiteProbeResult, CategoryMapping, FetchCategoriesResponse, BatchProbeItem, BatchProbeResponse, SmartMatchResponse, TemplatePreviewResponse, TemplateApplyResponse, SiteHealth, SiteExportOut, SiteImportResult } from "../types";
+import type { Site, ProbeResult, SiteProbeResult, CategoryMapping, FetchCategoriesResponse, BatchCheckItem, BatchCheckResponse, BatchAddItem, BatchAddResponse, SmartMatchResponse, TemplatePreviewResponse, TemplateApplyResponse, SiteHealth, SiteExportOut, SiteImportResult } from "../types";
 
 export const listSites = () => get<Site[]>("/api/sites");
 export const createSite = (body: Omit<Site, "id" | "created_at">) =>
@@ -23,8 +23,11 @@ export const updateSiteCategories = (id: number, categories: CategoryMapping[]) 
 export const fetchRemoteCategories = (id: number) =>
   post<FetchCategoriesResponse>(`/api/sites/${id}/fetch-categories`);
 
-export const batchProbe = (items: BatchProbeItem[]) =>
-  post<BatchProbeResponse>("/api/sites/batch-probe", items, 120000);
+export const batchCheck = (items: BatchCheckItem[]) =>
+  post<BatchCheckResponse>("/api/sites/batch-check", items, 180000);
+
+export const batchAdd = (items: BatchAddItem[]) =>
+  post<BatchAddResponse>("/api/sites/batch-add", items, 120000);
 
 function isSiteProbeResult(value: unknown): value is SiteProbeResult {
   if (typeof value !== "object" || value === null) return false;

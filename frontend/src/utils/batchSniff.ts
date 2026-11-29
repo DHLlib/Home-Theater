@@ -9,7 +9,7 @@ export interface BatchSniffParseResult {
   skipped: number;
 }
 
-/** 单次嗅探上限：后端 batch-probe 同样按此限制 */
+/** 单次检测上限：后端 batch-check/batch-add 同样按此限制 */
 export const MAX_BATCH_SNIFF = 100;
 
 function isRecord(value: unknown): value is Record<string, unknown> {

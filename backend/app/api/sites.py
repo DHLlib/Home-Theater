@@ -16,7 +16,8 @@ import app.services.operations.scheduler as scheduler_module
 
 from app.constants import BATCH_PROBE_LIMIT, BATCH_PROBE_CONCURRENCY, BATCH_PROBE_TIMEOUT
 from app.schemas import (
-    SiteCreate, SitePatch, BatchProbeItem, BatchProbeResult, BatchProbeResponse,
+    SiteCreate, SitePatch, BatchCheckItem, BatchCheckResult, BatchCheckResponse,
+    BatchAddItem, BatchAddResult, BatchAddResponse,
     SiteProbeResult, ProbeSitesBatchRequest, SiteHealthOut, SiteProbeLogEntry,
     SiteExportOut, SiteExportSite, SiteExportMapping,
     SiteImportIn, SiteImportResult,
@@ -321,11 +322,31 @@ async def _sync_site_remote_categories(db_site: Site, db: AsyncSession) -> dict:
         return {"added": 0, "updated": 0, "total": 0}
 
 
-async def _probe_one(item: BatchProbeItem) -> BatchProbeResult:
-    """嗅探单个候选站点：单次尝试 + 有界总预算，超时按失败处理。"""
+async def _check_one(
+    item: BatchCheckItem, existing_url_keys: set[str]
+) -> BatchCheckResult:
+    """只做可达性检查，不写数据库；已存在的 URL 不重复探测。"""
     url = item.url.strip()
     if not url.startswith(("http://", "https://")):
-        return BatchProbeResult(name=item.name, url=url, ok=False, latency_ms=None, error="URL 必须以 http:// 或 https:// 开头", added=False)
+        return BatchCheckResult(
+            name=item.name,
+            url=url,
+            ok=False,
+            latency_ms=None,
+            error="URL 必须以 http:// 或 https:// 开头",
+            exists=False,
+        )
+
+    if site_url_key(url) in existing_url_keys:
+        return BatchCheckResult(
+            name=item.name,
+            url=url,
+            ok=True,
+            latency_ms=None,
+            error=None,
+            exists=True,
+        )
+
     try:
         result = await asyncio.wait_for(
             health_probe(site_id=0, base_url=url, name=item.name, max_attempts=1),
@@ -334,106 +355,164 @@ async def _probe_one(item: BatchProbeItem) -> BatchProbeResult:
     except asyncio.CancelledError:
         raise
     except asyncio.TimeoutError:
-        return BatchProbeResult(
-            name=item.name, url=url, ok=False,
-            latency_ms=None, error="检测超时", added=False,
+        return BatchCheckResult(
+            name=item.name,
+            url=url,
+            ok=False,
+            latency_ms=None,
+            error="检测超时",
+            exists=False,
         )
-    return BatchProbeResult(
-        name=item.name, url=url, ok=result.ok,
-        latency_ms=result.latency_ms, error=result.error, added=False,
+
+    if not result.ok:
+        return BatchCheckResult(
+            name=item.name,
+            url=url,
+            ok=False,
+            latency_ms=result.latency_ms,
+            error=result.error,
+            exists=False,
+        )
+    if not result.items:
+        return BatchCheckResult(
+            name=item.name,
+            url=url,
+            ok=False,
+            latency_ms=result.latency_ms,
+            error="接口返回空列表",
+            exists=False,
+        )
+    return BatchCheckResult(
+        name=item.name,
+        url=url,
+        ok=True,
+        latency_ms=result.latency_ms,
+        error=None,
+        exists=False,
     )
 
 
-@router.post("/batch-probe")
-async def batch_probe(
-    items: list[BatchProbeItem],
+@router.post("/batch-check", response_model=BatchCheckResponse)
+async def batch_check(
+    items: list[BatchCheckItem],
     db: AsyncSession = Depends(get_db),
 ):
+    """批量做快速可达性检查，只返回结果，不创建站点、不写日志、不触发抓取。"""
     if len(items) > BATCH_PROBE_LIMIT:
-        raise HTTPException(status_code=400, detail=f"一次最多探测 {BATCH_PROBE_LIMIT} 个站点")
-
-    # 获取已有站点（用于去重）：
-    # - 地址按归一化 key 比较，http/https、末尾斜杠不同不算新站；
-    # - 名称先比完全一致，再比去掉 🎬/🔞、空格、标点后的宽松 key
-    existing = await db.execute(select(Site))
-    existing_sites = existing.scalars().all()
-    existing_url_keys = {site_url_key(s.base_url): s for s in existing_sites}
-    existing_names = {s.name: s for s in existing_sites}
-    existing_name_keys = {site_name_key(s.name): s for s in existing_sites}
-
-    async def _probe_with_limit(item: BatchProbeItem) -> BatchProbeResult:
-        async with _SEM:
-            return await _probe_one(item)
-
-    results = await asyncio.gather(*[_probe_with_limit(item) for item in items])
-
-    # 自动添加探测成功的站点；命中去重的记录跳过原因
-    new_sites: list[Site] = []
-    added_indexes: set[int] = set()
-    skip_reasons: dict[int, str] = {}
-    for index, r in enumerate(results):
-        if not r.ok:
-            continue
-        url_key = site_url_key(r.url)
-        name_key = site_name_key(r.name)
-        hit = (
-            existing_url_keys.get(url_key)
-            or existing_names.get(r.name)
-            or existing_name_keys.get(name_key)
+        raise HTTPException(
+            status_code=400,
+            detail=f"一次最多检测 {BATCH_PROBE_LIMIT} 个站点",
         )
-        if hit is not None:
-            skip_reasons[index] = f"已存在：{hit.name}"
+    existing = (await db.execute(select(Site.base_url))).scalars().all()
+    existing_url_keys = {site_url_key(url) for url in existing}
+
+    async def _check_with_limit(item: BatchCheckItem) -> BatchCheckResult:
+        async with _SEM:
+            return await _check_one(item, existing_url_keys)
+
+    results = await asyncio.gather(*[_check_with_limit(item) for item in items])
+    logger.info(
+        "batch_check total=%d success=%d",
+        len(items),
+        sum(1 for r in results if r.ok and not r.exists),
+    )
+    return BatchCheckResponse(results=results)
+
+
+@router.post("/batch-add", response_model=BatchAddResponse)
+async def batch_add(
+    items: list[BatchAddItem],
+    db: AsyncSession = Depends(get_db),
+):
+    """添加用户在检测表格中确认的站点；URL 去重，名称不参与重复判断。"""
+    if len(items) > BATCH_PROBE_LIMIT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"一次最多添加 {BATCH_PROBE_LIMIT} 个站点",
+        )
+
+    existing_sites = (await db.execute(select(Site))).scalars().all()
+    existing_url_keys = {site_url_key(s.base_url) for s in existing_sites}
+    existing_names = {s.name for s in existing_sites}
+    seen_urls: set[str] = set()
+    new_sites: list[Site] = []
+    created_indexes: dict[int, Site] = {}
+    results: list[BatchAddResult] = []
+
+    for index, item in enumerate(items):
+        url = item.url.strip()
+        if not url.startswith(("http://", "https://")):
+            results.append(
+                BatchAddResult(
+                    name=item.name,
+                    url=url,
+                    ok=False,
+                    error="URL 必须以 http:// 或 https:// 开头",
+                )
+            )
             continue
-        db_site = Site(name=r.name, base_url=r.url, enabled=True, sort=0)
+
+        url_key = site_url_key(url)
+        if url_key in seen_urls:
+            results.append(
+                BatchAddResult(name=item.name, url=url, ok=False, error="重复提交")
+            )
+            continue
+        if url_key in existing_url_keys:
+            results.append(
+                BatchAddResult(name=item.name, url=url, ok=False, error="已存在")
+            )
+            continue
+        if item.name in existing_names:
+            results.append(
+                BatchAddResult(name=item.name, url=url, ok=False, error="名称已存在")
+            )
+            continue
+
+        db_site = Site(name=item.name, base_url=url, enabled=True, sort=0)
         db.add(db_site)
         new_sites.append(db_site)
-        added_indexes.add(index)
-        existing_url_keys[url_key] = db_site
-        existing_names[r.name] = db_site
-        existing_name_keys[name_key] = db_site
+        created_indexes[index] = db_site
+        existing_url_keys.add(url_key)
+        seen_urls.add(url_key)
+        existing_names.add(item.name)
+        results.append(BatchAddResult(name=item.name, url=url, ok=True))
 
     if new_sites:
         await db.commit()
-        # 刷新以获取 id
-        for s in new_sites:
-            await db.refresh(s)
-        # 自动触发智能匹配
-        for s in new_sites:
-            await _sync_site_remote_categories(s, db)
-        # 嗅探添加的站点与单站添加一致：立即提交全量刮削（lifecycle），
-        # 不再出现「嗅探添加后没有刮削」的不一致
+        for site in new_sites:
+            await db.refresh(site)
+        for index, site in created_indexes.items():
+            results[index].site_id = site.id
+        for site in new_sites:
+            await _sync_site_remote_categories(site, db)
         await _submit_lifecycle_crawl(new_sites)
 
-    # 重新标记 added 字段；跳过的给出「已存在：谁」，不再只显示泛泛的「已存在」
-    final = []
-    for index, r in enumerate(results):
-        is_added = index in added_indexes
-        skip_reason = skip_reasons.get(index)
-        final.append(BatchProbeResult(
-            name=r.name, url=r.url, ok=r.ok,
-            latency_ms=r.latency_ms,
-            error=skip_reason or r.error,
-            added=is_added,
-        ))
+        try:
+            from app.services.operations.maintenance import maintenance_coordinator
 
-    # 记录一次站点嗅探历史（统一维护任务 site.discover，短任务 run 等待落库）；
-    # 记录失败不影响已经完成的探测与添加
-    try:
-        from app.services.operations.maintenance import maintenance_coordinator
+            results_payload = [r.model_dump() for r in results]
 
-        results_payload = [r.model_dump() for r in final]
+            async def _record(ctx):
+                return {"details": {"results": results_payload}}
 
-        async def _record(ctx):
-            return {"details": {"results": results_payload}}
+            await maintenance_coordinator.run(
+                "site.discover", _record, trigger="manual"
+            )
+        except Exception:
+            logger.exception("记录站点嗅探历史失败")
 
-        await maintenance_coordinator.run(
-            "site.discover", _record, trigger="manual"
-        )
-    except Exception:
-        logger.exception("记录站点嗅探历史失败")
-
-    logger.info("batch_probe total=%d success=%d added=%d", len(items), sum(1 for r in results if r.ok), len(new_sites))
-    return BatchProbeResponse(results=final)
+    logger.info(
+        "batch_add total=%d added=%d skipped=%d",
+        len(items),
+        len(new_sites),
+        len(items) - len(new_sites),
+    )
+    return BatchAddResponse(
+        added=len(new_sites),
+        skipped=len(items) - len(new_sites),
+        results=results,
+    )
 
 
 async def _submit_lifecycle_crawl(new_sites: list[Site]) -> None:

@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.models import Site, VideoCache, _utcnow
-from app.schemas import BatchProbeItem, BatchProbeResult, SiteCreate
+from app.schemas import BatchAddItem, BatchCheckItem, SiteCreate
 from app.services.sites import site_deleter
 from app.services.catalog.aggregator import acquire_operation_lock, release_operation_lock
 from app.services.sites.site_urls import site_name_key, site_url_key
@@ -102,10 +102,35 @@ async def _call_create(site: SiteCreate, db):
 
 
 # ------------------------------------------------------------------
-# 批量嗅探判重
+# 批量检测 / 批量添加判重
 # ------------------------------------------------------------------
 
-async def test_batch_probe_skips_existing_url_with_other_scheme(
+def _stub_check_probe(monkeypatch, sites_api, ok=True, items=None):
+    async def fake_probe(site_id, base_url, name="", timeout=5.0, max_attempts=1):
+        from app.services.sources.health import ProbeResult
+
+        return ProbeResult(
+            ok=ok,
+            latency_ms=10 if ok else None,
+            error=None if ok else "网络错误：x",
+            items=items if items is not None else [{"id": 1}],
+        )
+
+    monkeypatch.setattr(sites_api, "health_probe", fake_probe)
+
+
+def _stub_add_side_effects(monkeypatch, sites_api):
+    async def noop_sync(site, db):
+        return {}
+
+    async def noop_lifecycle(new_sites):
+        return None
+
+    monkeypatch.setattr(sites_api, "_sync_site_remote_categories", noop_sync)
+    monkeypatch.setattr(sites_api, "_submit_lifecycle_crawl", noop_lifecycle)
+
+
+async def test_batch_check_marks_existing_url_with_other_scheme(
     db_session, monkeypatch
 ):
     from app.api import sites as sites_api
@@ -119,11 +144,11 @@ async def test_batch_probe_skips_existing_url_with_other_scheme(
         )
     )
     await db_session.commit()
-    _stub_probe_and_side_effects(monkeypatch, sites_api)
+    _stub_check_probe(monkeypatch, sites_api)
 
-    resp = await sites_api.batch_probe(
+    resp = await sites_api.batch_check(
         [
-            BatchProbeItem(
+            BatchCheckItem(
                 name="🎬非凡资源",
                 url="https://api.ffzyapi.com/api.php/provide/vod",
             )
@@ -131,33 +156,16 @@ async def test_batch_probe_skips_existing_url_with_other_scheme(
         db_session,
     )
 
+    assert resp.results[0].exists is True
     assert resp.results[0].ok is True
-    assert resp.results[0].added is False
-    assert "已存在" in (resp.results[0].error or "")
     remaining = (await db_session.execute(select(Site))).scalars().all()
     assert len(remaining) == 1
 
 
-def _stub_probe_and_side_effects(monkeypatch, sites_api):
-    async def fake_probe(item: BatchProbeItem) -> BatchProbeResult:
-        return BatchProbeResult(
-            name=item.name, url=item.url, ok=True, latency_ms=10,
-            error=None, added=False,
-        )
-
-    async def noop_sync(site, db):
-        return {}
-
-    async def noop_lifecycle(new_sites):
-        return None
-
-    monkeypatch.setattr(sites_api, "_probe_one", fake_probe)
-    monkeypatch.setattr(sites_api, "_sync_site_remote_categories", noop_sync)
-    monkeypatch.setattr(sites_api, "_submit_lifecycle_crawl", noop_lifecycle)
-
-
-async def test_batch_probe_skips_similar_name_with_icon(db_session, monkeypatch):
-    """地址不同、名称只差 🎬/空格/标点时，也算已存在。"""
+async def test_batch_check_does_not_use_name_for_duplicate(
+    db_session, monkeypatch
+):
+    """地址不同、名称相似时不算已存在；名称不参与判重。"""
     from app.api import sites as sites_api
 
     db_session.add(
@@ -169,11 +177,11 @@ async def test_batch_probe_skips_similar_name_with_icon(db_session, monkeypatch)
         )
     )
     await db_session.commit()
-    _stub_probe_and_side_effects(monkeypatch, sites_api)
+    _stub_check_probe(monkeypatch, sites_api)
 
-    resp = await sites_api.batch_probe(
+    resp = await sites_api.batch_check(
         [
-            BatchProbeItem(
+            BatchCheckItem(
                 name="🎬量子-资源",
                 url="https://cj.lzcaiji.com/api.php/provide/vod",
             )
@@ -181,30 +189,46 @@ async def test_batch_probe_skips_similar_name_with_icon(db_session, monkeypatch)
         db_session,
     )
 
-    assert resp.results[0].added is False
-    assert "已存在：量子资源" in (resp.results[0].error or "")
+    assert resp.results[0].exists is False
+    assert resp.results[0].ok is True
     remaining = (await db_session.execute(select(Site))).scalars().all()
     assert len(remaining) == 1
 
 
-async def test_batch_probe_marks_within_batch_duplicates_correctly(
-    db_session, monkeypatch
-):
-    """同一批里重复的地址：第一条 added，第二条必须标成已存在而不是也标 added。"""
+async def test_batch_check_marks_empty_list_unavailable(db_session, monkeypatch):
     from app.api import sites as sites_api
 
-    _stub_probe_and_side_effects(monkeypatch, sites_api)
+    _stub_check_probe(monkeypatch, sites_api, ok=True, items=[])
 
-    resp = await sites_api.batch_probe(
+    resp = await sites_api.batch_check(
+        [BatchCheckItem(name="空站", url="https://empty.test/api.php/provide/vod")],
+        db_session,
+    )
+
+    assert resp.results[0].ok is False
+    assert "空列表" in (resp.results[0].error or "")
+
+
+async def test_batch_add_skips_duplicate_url_within_batch(
+    db_session, monkeypatch
+):
+    """同一批里重复的地址：第一条 added，第二条必须标成重复提交。"""
+    from app.api import sites as sites_api
+
+    _stub_add_side_effects(monkeypatch, sites_api)
+
+    resp = await sites_api.batch_add(
         [
-            BatchProbeItem(name="A", url="https://dup.test/api.php/provide/vod"),
-            BatchProbeItem(name="B", url="http://dup.test/api.php/provide/vod/"),
+            BatchAddItem(name="A", url="https://dup.test/api.php/provide/vod"),
+            BatchAddItem(name="B", url="http://dup.test/api.php/provide/vod/"),
         ],
         db_session,
     )
 
-    assert [r.added for r in resp.results] == [True, False]
-    assert "已存在：A" in (resp.results[1].error or "")
+    assert resp.added == 1
+    assert resp.skipped == 1
+    assert [r.ok for r in resp.results] == [True, False]
+    assert "重复提交" in (resp.results[1].error or "")
     remaining = (await db_session.execute(select(Site))).scalars().all()
     assert len(remaining) == 1
 

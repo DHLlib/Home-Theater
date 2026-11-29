@@ -332,22 +332,41 @@ class CrawlerLogsResponse(BaseModel):
     logs: list[CrawlerLog]
 
 
-class BatchProbeItem(BaseModel):
+class BatchCheckItem(BaseModel):
     name: str = Field(..., min_length=1)
     url: str = Field(..., min_length=1)
 
 
-class BatchProbeResult(BaseModel):
+class BatchCheckResult(BaseModel):
     name: str
     url: str
     ok: bool
     latency_ms: int | None
     error: str | None
-    added: bool
+    exists: bool
 
 
-class BatchProbeResponse(BaseModel):
-    results: list[BatchProbeResult]
+class BatchCheckResponse(BaseModel):
+    results: list[BatchCheckResult]
+
+
+class BatchAddItem(BaseModel):
+    name: str = Field(..., min_length=1)
+    url: str = Field(..., min_length=1)
+
+
+class BatchAddResult(BaseModel):
+    name: str
+    url: str
+    ok: bool
+    site_id: int | None = None
+    error: str | None = None
+
+
+class BatchAddResponse(BaseModel):
+    added: int
+    skipped: int
+    results: list[BatchAddResult]
 
 
 class SiteStat(BaseModel):

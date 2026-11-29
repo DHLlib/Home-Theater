@@ -6,7 +6,7 @@
 - check_list_items 共享探测判定
 - api/videos.py 旧 full/incremental/fill/cleanup 入口改走协调器后的
   started/job_id 语义与去重
-- api/sites.py 探测结果持久化 SiteProbeLog、batch-probe 记录 site.discover
+- api/sites.py 探测结果持久化 SiteProbeLog、batch-add 记录 site.discover
   并为新站提交 lifecycle 全量刮削
 
 协调器用真实 MaintenanceCoordinator（注入测试库 factory），不走全局单例。
@@ -28,7 +28,7 @@ from app.models import (
     VideoCache,
     _utcnow,
 )
-from app.schemas import BatchProbeItem, FillVideolistRequest, ProbeSitesBatchRequest
+from app.schemas import BatchAddItem, BatchCheckItem, FillVideolistRequest, ProbeSitesBatchRequest
 from app.services.catalog.aggregator import acquire_operation_lock, release_operation_lock
 from app.services.ingest.crawler import Crawler
 from app.services.ingest.fill_status import fill_status_tracker
@@ -638,14 +638,33 @@ async def test_batch_probe_stream_persists_health_logs(
     assert by_site[2].error == "网络错误：x"
 
 
-async def test_batch_probe_records_discover_and_submits_crawl(
-    db_session, fake_crawler_client, coordinator, monkeypatch, probe_log_db
+async def test_batch_check_does_not_add_or_submit_crawl(
+    db_session, monkeypatch
 ):
     async def fake_probe(site_id, base_url, name="", timeout=5.0, max_attempts=1):
-        return ProbeResult(ok=True, latency_ms=20, error=None)
+        return ProbeResult(ok=True, latency_ms=20, error=None, items=[{"id": 1}])
 
     monkeypatch.setattr(sites_api, "health_probe", fake_probe)
 
+    resp = await sites_api.batch_check(
+        [
+            BatchCheckItem(name="新站A", url="http://newa.test"),
+            BatchCheckItem(name="新站B", url="http://newb.test"),
+        ],
+        db_session,
+    )
+    assert all(r.ok and not r.exists for r in resp.results)
+    assert (await db_session.execute(select(Site))).scalars().all() == []
+    assert (
+        await db_session.execute(
+            select(MaintenanceJob).where(MaintenanceJob.kind == "crawl.full")
+        )
+    ).scalars().all() == []
+
+
+async def test_batch_add_records_discover_and_submits_crawl(
+    db_session, fake_crawler_client, coordinator, monkeypatch, probe_log_db
+):
     async def noop_sync(site, db):
         return {}
 
@@ -655,14 +674,15 @@ async def test_batch_probe_records_discover_and_submits_crawl(
     crawler._running = True
     monkeypatch.setattr(sites_api.scheduler_module, "crawler", crawler)
 
-    resp = await sites_api.batch_probe(
+    resp = await sites_api.batch_add(
         [
-            BatchProbeItem(name="新站A", url="http://newa.test"),
-            BatchProbeItem(name="新站B", url="http://newb.test"),
+            BatchAddItem(name="新站A", url="http://newa.test"),
+            BatchAddItem(name="新站B", url="http://newb.test"),
         ],
         db_session,
     )
-    assert all(r.ok and r.added for r in resp.results)
+    assert resp.added == 2
+    assert all(r.ok for r in resp.results)
 
     # site.discover 完成历史已落库（coordinator.run 等待终态）
     discover = (

@@ -397,22 +397,37 @@ export interface FillVideolistResponse {
   status: FillStatus;
 }
 
-export interface BatchProbeItem {
+export interface BatchCheckItem {
   name: string;
   url: string;
 }
 
-export interface BatchProbeResult {
-  name: string;
-  url: string;
+export interface BatchCheckResult extends BatchCheckItem {
   ok: boolean;
   latency_ms?: number | null;
   error?: string | null;
-  added: boolean;
+  exists: boolean;
 }
 
-export interface BatchProbeResponse {
-  results: BatchProbeResult[];
+export interface BatchCheckResponse {
+  results: BatchCheckResult[];
+}
+
+export interface BatchAddItem {
+  name: string;
+  url: string;
+}
+
+export interface BatchAddResult extends BatchAddItem {
+  ok: boolean;
+  site_id?: number | null;
+  error?: string | null;
+}
+
+export interface BatchAddResponse {
+  added: number;
+  skipped: number;
+  results: BatchAddResult[];
 }
 
 // ===== 站点导入导出 =====
