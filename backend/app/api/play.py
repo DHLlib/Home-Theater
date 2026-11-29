@@ -819,3 +819,33 @@ async def accel_segment(
         media_type=content_type,
         headers={"Cache-Control": "private, max-age=300"},
     )
+
+
+@router.get("/accel/resource")
+async def accel_resource(
+    site_id: int,
+    url: str,
+    db: AsyncSession = Depends(get_db),
+):
+    """代拉 HLS key / init map，避免相对 URI 被解析到本机静态目录。"""
+    site = await db.get(Site, site_id)
+    if not site:
+        raise site_not_found(site_id)
+
+    enabled, level = await get_stream_accel()
+    if not enabled:
+        raise external_error("播放加速未开启")
+
+    headers = browser_headers(site.base_url)
+    try:
+        content, content_type = await get_segment(
+            url, headers, level_concurrency(level)
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise external_error("HLS 资源拉取失败", {"reason": str(exc)})
+
+    return Response(
+        content=content,
+        media_type=content_type,
+        headers={"Cache-Control": "private, max-age=300"},
+    )

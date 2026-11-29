@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import time
 from collections import OrderedDict
 from typing import NamedTuple
@@ -377,13 +378,25 @@ def prefetch_segments(
 def rewrite_playlist(
     text: str, playlist_url: str, site_id: int, key: str
 ) -> tuple[str, list[str]]:
-    """把 playlist 里的 URL 改写成本机代理地址，返回 (新文本, 分片地址列表)。"""
+    """把 playlist 里的 URL 改写成本机代理地址，返回 (新文本, 分片地址列表)。
+
+    ``#EXT-X-KEY`` / ``#EXT-X-MAP`` 等标签里的 URI 也必须改写。否则浏览器会
+    把 ``key.key`` 当成当前站点的相对路径，去请求 ``/20240408/.../key.key``
+    并得到 404（播放加速的 playlist 已经不在源站目录下）。
+    """
     out: list[str] = []
     segments: list[str] = []
     for line in text.splitlines():
         raw = line.strip()
-        if not raw or raw.startswith("#"):
+        if not raw:
             out.append(line)
+            continue
+        if raw.startswith("#"):
+            out.append(
+                _rewrite_tag_uris(raw, playlist_url, site_id)
+                if "URI=" in raw.upper()
+                else line
+            )
             continue
         absolute = urljoin(playlist_url, raw)
         if ".m3u8" in absolute.lower():
@@ -396,3 +409,28 @@ def rewrite_playlist(
             proxied = f"/api/play/accel/segment?pl={key}&i={index}"
         out.append(proxied)
     return "\n".join(out) + "\n", segments
+
+
+_URI_ATTRIBUTE_RE = re.compile(r'(URI=)(["\'])([^"\']+)(\2)', re.IGNORECASE)
+
+
+def _rewrite_tag_uris(line: str, playlist_url: str, site_id: int) -> str:
+    """改写 HLS 标签的 URI 属性，避免相对 key/map 落到本机 404。"""
+
+    def repl(match: re.Match[str]) -> str:
+        prefix, quote_char, uri = match.group(1), match.group(2), match.group(3)
+        absolute = urljoin(playlist_url, uri)
+        # 变体/媒体 playlist 仍走 m3u8 代理；key / init map / hint 走二进制代理。
+        if ".m3u8" in absolute.lower():
+            target = (
+                f"/api/play/accel/m3u8?site_id={site_id}"
+                f"&url={quote(absolute, safe='')}"
+            )
+        else:
+            target = (
+                f"/api/play/accel/resource?site_id={site_id}"
+                f"&url={quote(absolute, safe='')}"
+            )
+        return f"{prefix}{quote_char}{target}{quote_char}"
+
+    return _URI_ATTRIBUTE_RE.sub(repl, line)
