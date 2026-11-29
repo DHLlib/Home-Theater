@@ -127,12 +127,19 @@ export default function SiteOpsSheet({
   const activeJob = jobs.find(
     (job) => isActiveJob(job) && job.site_id === site.id
   );
-  const fillActive =
-    activeJob?.kind === "detail.fill" ||
-    jobs.some(
-      (job) => isActiveJob(job) && job.kind === "detail.fill" && job.site_id == null
-    );
+  const fillJob =
+    activeJob?.kind === "detail.fill"
+      ? activeJob
+      : jobs.find(
+          (job) =>
+            isActiveJob(job) &&
+            job.kind === "detail.fill" &&
+            job.site_id == null
+        );
+  const fillActive = Boolean(fillJob);
+  const fillWaiting = fillJob?.state === "waiting";
   const crawlActive = activeJob?.kind === "crawl.incremental";
+  const crawlWaiting = crawlActive && activeJob?.state === "waiting";
   const startingFill = startingKind === "detail.fill";
   const startingCrawl = startingKind === "crawl.incremental";
   const latestProbe = healthQuery.data?.latest_probe ?? null;
@@ -353,7 +360,11 @@ export default function SiteOpsSheet({
                 disabled={!enabled || fillActive || startingFill}
                 onClick={() => onStart("detail.fill")}
               >
-                {fillActive || startingFill ? "补全中…" : "单站补全"}
+                {fillWaiting
+                  ? "等待中…"
+                  : fillActive || startingFill
+                    ? "补全中…"
+                    : "单站补全"}
               </button>
               <button
                 type="button"
@@ -361,7 +372,11 @@ export default function SiteOpsSheet({
                 disabled={!enabled || crawlActive || startingCrawl}
                 onClick={() => onStart("crawl.incremental")}
               >
-                {crawlActive || startingCrawl ? "刮削中…" : "增量刮削"}
+                {crawlWaiting
+                  ? "等待中…"
+                  : crawlActive || startingCrawl
+                    ? "刮削中…"
+                    : "增量刮削"}
               </button>
               <button
                 type="button"

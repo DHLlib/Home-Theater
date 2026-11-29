@@ -17,6 +17,7 @@ export const KIND_LABEL: Record<MaintenanceKind, string> = {
 
 export const STATE_LABEL: Record<MaintenanceState, string> = {
   queued: "排队中",
+  waiting: "等待中",
   running: "运行中",
   done: "完成",
   partial: "部分完成",
@@ -54,6 +55,7 @@ export function stateTone(
   state: MaintenanceState
 ): "ok" | "active" | "warn" | "bad" {
   if (state === "done") return "ok";
+  if (state === "waiting") return "warn";
   if (state === "queued" || state === "running") return "active";
   if (state === "failed") return "bad";
   return "warn";
@@ -155,7 +157,7 @@ export function activeJobFor(
   return jobs?.find((job) => isActiveJob(job) && job.site_id === siteId);
 }
 export function isActiveJob(job: MaintenanceJob): boolean {
-  return job.state === "queued" || job.state === "running";
+  return job.state === "queued" || job.state === "waiting" || job.state === "running";
 }
 export function globalActiveJob(
   kind: MaintenanceKind,
@@ -181,7 +183,12 @@ export function cardMeta(
   job: MaintenanceJob | undefined,
   now: Date = new Date()
 ): { text: string; active: boolean } {
-  if (job) return { active: true, text: `任务中 · ${kindLabel(job.kind)}` };
+  if (job) {
+    if (job.state === "waiting") {
+      return { active: true, text: `等待中 · ${kindLabel(job.kind)}` };
+    }
+    return { active: true, text: `任务中 · ${kindLabel(job.kind)}` };
+  }
   if (!site.last_crawl_at) return { active: false, text: "无刮削记录" };
   if (!site.enabled) {
     return { active: false, text: `上次 ${formatShortTime(site.last_crawl_at, now)}` };

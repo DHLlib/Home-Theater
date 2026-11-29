@@ -131,6 +131,63 @@ async def test_handler_state_partial_and_skipped(coordinator, db_session):
     assert final2["error"] == "已有补全任务在运行"
 
 
+async def test_waiting_handler_retries_until_done(coordinator, db_session, monkeypatch):
+    monkeypatch.setattr(maintenance_mod, "MAINTENANCE_DEFER_RETRY_SECONDS", 0.01)
+    attempts: list[int] = []
+    first_wait = asyncio.Event()
+
+    async def handler(ctx):
+        attempts.append(1)
+        if len(attempts) == 1:
+            first_wait.set()
+            return {"state": "waiting", "error": "等待全局操作结束：full_crawl_all"}
+        return {"state": "done"}
+
+    job = await coordinator.submit("detail.fill", handler)
+    await asyncio.wait_for(first_wait.wait(), timeout=1)
+
+    # 等待状态必须能持久化并被查询到，而不是瞬间落 skipped
+    for _ in range(50):
+        snap = await coordinator.get_job(job["id"])
+        if snap["state"] == "waiting":
+            break
+        await asyncio.sleep(0.01)
+    assert snap["state"] == "waiting"
+    assert "full_crawl_all" in (snap["error"] or "")
+    assert snap["details"]["wait_reason"]
+
+    final = await coordinator.wait(job["id"])
+    assert final["state"] == "done"
+    assert len(attempts) == 2
+
+
+async def test_cancelled_waiting_handler_stops_retrying(
+    coordinator, db_session, monkeypatch
+):
+    monkeypatch.setattr(maintenance_mod, "MAINTENANCE_DEFER_RETRY_SECONDS", 0.2)
+    attempts: list[int] = []
+    first_wait = asyncio.Event()
+
+    async def handler(ctx):
+        attempts.append(1)
+        first_wait.set()
+        return {"state": "waiting", "error": "等待全局操作结束：fill"}
+
+    job = await coordinator.submit("detail.fill", handler)
+    await asyncio.wait_for(first_wait.wait(), timeout=1)
+    for _ in range(50):
+        snap = await coordinator.get_job(job["id"])
+        if snap["state"] == "waiting":
+            break
+        await asyncio.sleep(0.01)
+    assert snap["state"] == "waiting"
+
+    await coordinator.cancel(job["id"])
+    final = await coordinator.wait(job["id"])
+    assert final["state"] == "cancelled"
+    assert len(attempts) == 1
+
+
 async def test_handler_invalid_state_falls_back_to_done(coordinator, db_session):
     async def weird(ctx):
         return {"state": "weird"}

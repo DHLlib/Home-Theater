@@ -596,9 +596,11 @@ export default function Ops() {
             title={sitesUnavailable ? "请先添加采集站" : undefined}
             onClick={() => startJob("detail.fill")}
           >
-            {fillActive || startingKind === "detail.fill"
-              ? "全站补全中…"
-              : "全站补全 videolist"}
+            {fillActive?.state === "waiting"
+              ? "全站补全等待中…"
+              : fillActive || startingKind === "detail.fill"
+                ? "全站补全中…"
+                : "全站补全 videolist"}
           </button>
           <button
             type="button"
@@ -611,9 +613,11 @@ export default function Ops() {
             title={sitesUnavailable ? "请先添加采集站" : undefined}
             onClick={askFullCrawl}
           >
-            {fullActive || startingKind === "crawl.full"
-              ? "全量刮削中…"
-              : "全量刮削"}
+            {fullActive?.state === "waiting"
+              ? "全量等待中…"
+              : fullActive || startingKind === "crawl.full"
+                ? "全量刮削中…"
+                : "全量刮削"}
           </button>
           <button
             type="button"
@@ -871,6 +875,26 @@ export default function Ops() {
                 onOpen={() => setSheetSiteId(site.site_id)}
               />
             ))}
+          </div>
+        )}
+
+        {activeJobs.length > 0 && (
+          <div className="ops-queue-summary" aria-label="任务调度摘要">
+            <span className="ops-queue-summary-title">任务调度</span>
+            <span className="ops-queue-summary-item is-active">
+              运行中 {activeJobs.filter((job) => job.state === "running").length}
+            </span>
+            <span className="ops-queue-summary-item is-waiting">
+              等待中 {activeJobs.filter((job) => job.state === "waiting").length}
+            </span>
+            <span className="ops-queue-summary-item">
+              排队中 {activeJobs.filter((job) => job.state === "queued").length}
+            </span>
+            {activeJobs.some((job) => job.state === "waiting") && (
+              <span className="ops-queue-summary-hint">
+                资源释放后自动继续，也可在任务记录中取消
+              </span>
+            )}
           </div>
         )}
 

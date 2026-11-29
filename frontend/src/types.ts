@@ -545,6 +545,7 @@ export type MaintenanceKind =
 
 export type MaintenanceState =
   | "queued"
+  | "waiting"
   | "running"
   | "done"
   | "partial"

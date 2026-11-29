@@ -222,7 +222,7 @@ async def test_run_full_crawl_single_site_done(db_session, fake_crawler_client):
     assert all(r.has_detail is True for r in rows)
 
 
-async def test_run_full_crawl_lock_held_returns_skipped(
+async def test_run_full_crawl_lock_held_returns_waiting(
     db_session, fake_crawler_client, monkeypatch
 ):
     await _make_site(db_session, 1)
@@ -234,7 +234,7 @@ async def test_run_full_crawl_lock_held_returns_skipped(
         crawler = Crawler(async_session_factory)
         crawler._running = True
         result = await crawler.run_full_crawl()
-        assert result["state"] == "skipped"
+        assert result["state"] == "waiting"
         assert "site_delete" in (result["error"] or "")
     finally:
         release_operation_lock("site_delete")
@@ -264,12 +264,12 @@ async def test_run_full_crawl_cancel_marks_site_not_ok(
 # Crawler.run_incremental / check_list_items
 # ------------------------------------------------------------------
 
-async def test_run_incremental_busy_returns_skipped(db_session):
+async def test_run_incremental_busy_returns_waiting(db_session):
     crawler = Crawler(async_session_factory)
     crawler._running = True
     crawler._site_status[1] = "full_crawling"
     result = await crawler.run_incremental(1)
-    assert result["state"] == "skipped"
+    assert result["state"] == "waiting"
 
     # 站点不存在也要明确 skipped，不能静默成功
     crawler._site_status[2] = "idle"
@@ -341,6 +341,22 @@ async def test_run_fill_job_done_returns_details_and_progress(
     assert result["details"]["fill"]["state"] == "done"
     assert crawler._fill_active is False
     assert (1, 1) in progress_calls
+
+
+async def test_run_fill_job_global_lock_returns_waiting(
+    db_session, fake_crawler_client
+):
+    await _make_site(db_session, 1)
+    crawler = Crawler(async_session_factory)
+    crawler._running = True
+    assert await acquire_operation_lock("site_delete", timeout=1) is True
+    try:
+        result = await crawler.run_fill_job(1)
+        assert result["state"] == "waiting"
+        assert "site_delete" in (result["error"] or "")
+        assert crawler._fill_active is False
+    finally:
+        release_operation_lock("site_delete")
 
 
 async def test_run_fill_job_busy_returns_skipped(db_session, fake_crawler_client):

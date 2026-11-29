@@ -66,6 +66,35 @@ describe("TaskRecords", () => {
     expect(onCancel).toHaveBeenCalledWith(active);
   });
 
+  it("等待任务展示原因，仍可取消且不显示扫描中", async () => {
+    const onCancel = vi.fn();
+    const waiting = makeJob({
+      id: "waiting",
+      kind: "detail.fill",
+      state: "waiting",
+      trigger: "manual",
+      error: "等待全局操作结束：full_crawl_all",
+    });
+    render(
+      <TaskRecords
+        jobs={[waiting]}
+        sites={[site]}
+        loading={false}
+        error={false}
+        onCancel={onCancel}
+      />
+    );
+
+    expect(screen.getByText("等待中")).toBeInTheDocument();
+    expect(screen.getByText("等待资源释放")).toBeInTheDocument();
+    expect(
+      screen.getByText("等待全局操作结束：full_crawl_all")
+    ).toBeInTheDocument();
+    expect(screen.queryByText("扫描中")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(onCancel).toHaveBeenCalledWith(waiting);
+  });
+
   it("detail.fill 活动任务展示逐站状态入口", () => {
     const fillJob = makeJob({
       id: "fill",

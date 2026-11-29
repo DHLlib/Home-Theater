@@ -25,6 +25,8 @@ from uuid import uuid4
 from sqlalchemy import select, update
 
 from app.constants import (
+    MAINTENANCE_DEFER_MAX_SECONDS,
+    MAINTENANCE_DEFER_RETRY_SECONDS,
     MAINTENANCE_LIST_LIMIT_MAX,
     MAINTENANCE_PROGRESS_FLUSH_SECONDS,
     MAINTENANCE_SHUTDOWN_TIMEOUT_SECONDS,
@@ -34,10 +36,10 @@ from app.services.shared.notify_sender import Event, notify_sender
 
 logger = logging.getLogger(__name__)
 
-ACTIVE_STATES = ("queued", "running")
+ACTIVE_STATES = ("queued", "waiting", "running")
 TERMINAL_STATES = ("done", "partial", "failed", "skipped", "cancelled", "interrupted")
 # handler 允许自报的终态（cancelled / interrupted 由协调器决定，不接受自报）
-HANDLER_STATES = ("done", "partial", "failed", "skipped")
+HANDLER_STATES = ("done", "partial", "failed", "skipped", "waiting")
 # 全局同类型去重（不区分 site_id）；crawl.incremental 按 (kind, site_id) 去重
 GLOBAL_DEDUP_KINDS = frozenset({"crawl.full", "detail.fill", "cache.cleanup"})
 
@@ -198,31 +200,94 @@ class MaintenanceCoordinator:
             return
         snap = entry["snapshot"]
         ctx = entry["ctx"]
+        deferred_since: float | None = None
+        defer_attempts = 0
 
-        snap["state"] = "running"
-        snap["started_at"] = _iso(_utcnow())
-        await self._flush(job_id, snap, force=True)
-        await self._publish(snap)
-
-        try:
-            result = await handler(ctx)
-        except asyncio.CancelledError:
-            # 任务协程被硬取消（仅 shutdown 兜底路径）：不向外传播，
-            # wait() 的等待方不应被波及
+        while True:
             if ctx.cancel_event.is_set():
                 snap["state"] = "cancelled"
-            else:
-                snap["state"] = "interrupted"
-                snap["error"] = snap["error"] or "服务关闭，任务中断"
-        except Exception as exc:
-            logger.exception("维护任务执行失败 job=%s kind=%s", job_id, snap["kind"])
-            snap["state"] = "failed"
-            snap["error"] = f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_LEN]
-        else:
+                break
+
+            snap["state"] = "running"
+            if snap["started_at"] is None:
+                snap["started_at"] = _iso(_utcnow())
+            snap["error"] = None
+            await self._flush(job_id, snap, force=True)
+            await self._publish(snap)
+
+            try:
+                result = await handler(ctx)
+            except asyncio.CancelledError:
+                # 任务协程被硬取消（仅 shutdown 兜底路径）：不向外传播，
+                # wait() 的等待方不应被波及
+                if ctx.cancel_event.is_set():
+                    snap["state"] = "cancelled"
+                else:
+                    snap["state"] = "interrupted"
+                    snap["error"] = snap["error"] or "服务关闭，任务中断"
+                break
+            except Exception as exc:
+                logger.exception("维护任务执行失败 job=%s kind=%s", job_id, snap["kind"])
+                snap["state"] = "failed"
+                snap["error"] = f"{type(exc).__name__}: {exc}"[:_ERROR_MAX_LEN]
+                break
+
             if ctx.cancel_event.is_set():
                 # 合作式取消：即使 handler 正常返回也标 cancelled
                 snap["state"] = "cancelled"
-            elif isinstance(result, dict):
+                break
+
+            # handler 明确表示资源/同站冲突：保持任务活动，等待后自动重试。
+            # 这不是终态 skipped；用户取消或等待超时才结束。
+            if isinstance(result, dict) and result.get("state") == "waiting":
+                reason = str(
+                    result.get("error")
+                    or result.get("wait_reason")
+                    or "等待资源释放"
+                )[:_ERROR_MAX_LEN]
+                if deferred_since is None:
+                    deferred_since = time.monotonic()
+                if time.monotonic() - deferred_since >= MAINTENANCE_DEFER_MAX_SECONDS:
+                    snap["state"] = "failed"
+                    snap["error"] = f"等待资源超时：{reason}"[:_ERROR_MAX_LEN]
+                    break
+
+                snap["state"] = "waiting"
+                snap["error"] = reason
+                snap["details"] = {
+                    **snap["details"],
+                    "wait_reason": reason,
+                    "wait_attempts": defer_attempts,
+                }
+                if result.get("progress_completed") is not None:
+                    snap["progress_completed"] = int(result["progress_completed"])
+                if result.get("progress_total") is not None:
+                    snap["progress_total"] = int(result["progress_total"])
+                await self._flush(job_id, snap, force=True)
+                await self._publish(snap)
+
+                try:
+                    await asyncio.wait_for(
+                        ctx.cancel_event.wait(),
+                        timeout=MAINTENANCE_DEFER_RETRY_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    pass
+                except asyncio.CancelledError:
+                    if ctx.cancel_event.is_set():
+                        snap["state"] = "cancelled"
+                    else:
+                        snap["state"] = "interrupted"
+                        snap["error"] = snap["error"] or "服务关闭，任务中断"
+                    break
+
+                if ctx.cancel_event.is_set():
+                    snap["state"] = "cancelled"
+                    break
+                defer_attempts += 1
+                continue
+
+            if isinstance(result, dict):
                 state = result.get("state")
                 snap["state"] = state if state in HANDLER_STATES else "done"
                 if result.get("error"):
@@ -235,6 +300,7 @@ class MaintenanceCoordinator:
                     snap["progress_total"] = int(result["progress_total"])
             else:
                 snap["state"] = "done"
+            break
 
         snap["finished_at"] = _iso(_utcnow())
         await self._flush(job_id, snap, force=True)

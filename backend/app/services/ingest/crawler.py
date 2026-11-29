@@ -237,10 +237,10 @@ class Crawler:
         lock_op = f"full_crawl_{site_id or 'all'}"
         if not await acquire_operation_lock(lock_op, timeout=FULL_CRAWL_LOCK_TIMEOUT):
             current_op = is_operation_in_progress()
-            logger.warning("全量刮削全局操作锁被占用 (%s)，跳过", current_op)
+            logger.warning("全量刮削全局操作锁被占用 (%s)，进入等待", current_op)
             return {
-                "state": "skipped",
-                "error": f"全局操作被占用：{current_op}",
+                "state": "waiting",
+                "error": f"等待全局操作结束：{current_op}",
             }
 
         results: list[dict] = []
@@ -338,7 +338,7 @@ class Crawler:
     ) -> dict:
         """对指定站点执行增量更新；同站全量/增量互斥，忙时返回 skipped。"""
         if self._site_status.get(site_id) in ("full_crawling", "incremental_running"):
-            return {"state": "skipped", "error": f"站点 {site_id} 已有刮削任务在运行"}
+            return {"state": "waiting", "error": f"等待站点 {site_id} 当前刮削任务结束"}
 
         self._site_status[site_id] = "incremental_running"
         try:
@@ -408,8 +408,8 @@ class Crawler:
             return {"state": "skipped", "error": "已有补全任务在运行"}
         current_op = is_operation_in_progress()
         if current_op:
-            logger.info("run_fill_job 全局操作进行中 (%s)，跳过", current_op)
-            return {"state": "skipped", "error": f"全局操作进行中：{current_op}"}
+            logger.info("run_fill_job 全局操作进行中 (%s)，进入等待", current_op)
+            return {"state": "waiting", "error": f"等待全局操作结束：{current_op}"}
 
         # 同步标记 + 状态落地，与 try_start_fill 同一组闸门
         self._fill_active = True

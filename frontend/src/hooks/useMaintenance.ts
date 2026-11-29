@@ -24,7 +24,7 @@ export const MAINTENANCE_OVERVIEW_KEY = ["maintenance", "overview"] as const;
 /** 活动任务兜底轮询间隔：SSE 丢事件时 2 秒低频拉快照，不让 UI 永久 loading */
 const ACTIVE_POLL_INTERVAL_MS = 2000;
 
-const ACTIVE_STATES: MaintenanceState[] = ["queued", "running"];
+const ACTIVE_STATES: MaintenanceState[] = ["queued", "waiting", "running"];
 
 export function isJobActive(job: MaintenanceJob): boolean {
   return ACTIVE_STATES.includes(job.state);
@@ -58,6 +58,7 @@ export const MAINTENANCE_KIND_LABEL: Record<MaintenanceKind, string> = {
 
 export const MAINTENANCE_STATE_LABEL: Record<MaintenanceState, string> = {
   queued: "排队中",
+  waiting: "等待中",
   running: "运行中",
   done: "完成",
   partial: "部分完成",
@@ -132,6 +133,8 @@ export function useMaintenance() {
       invalidateAll();
       if (job.state === "skipped") {
         toast("info", job.error || "任务未执行，请查看任务记录");
+      } else if (job.state === "waiting") {
+        toast("info", job.error || "任务已进入等待队列，资源释放后自动继续");
       } else if (job.deduplicated) {
         toast("info", `${MAINTENANCE_KIND_LABEL[job.kind]}正在运行，已接上当前进度`);
       } else {

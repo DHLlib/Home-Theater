@@ -439,7 +439,7 @@ MaintenanceKind = Literal[
     "crawl.full", "crawl.incremental", "detail.fill", "cache.cleanup", "site.discover"
 ]
 MaintenanceState = Literal[
-    "queued", "running", "done", "partial", "failed",
+    "queued", "waiting", "running", "done", "partial", "failed",
     "skipped", "cancelled", "interrupted",
 ]
 MaintenanceTrigger = Literal["manual", "scheduled", "startup", "lifecycle"]

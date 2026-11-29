@@ -56,6 +56,7 @@ function ActiveJob({
   const done = job.progress_completed || 0;
   const known = total > 0;
   const percent = known ? Math.min(100, (done / total) * 100) : 0;
+  const waiting = job.state === "waiting";
   const fill =
     job.kind === "detail.fill"
       ? (job.details?.fill as FillStatus | undefined)
@@ -71,11 +72,11 @@ function ActiveJob({
         </span>
         <span className="ops-task-trigger">{triggerLabel(job.trigger)}</span>
       </div>
-      <div className={`ops-task-track${known ? "" : " is-indeterminate"}`}>
-        <i style={known ? { width: `${percent}%` } : undefined} />
+      <div className={`ops-task-track${known && !waiting ? "" : " is-indeterminate"}`}>
+        <i style={known && !waiting ? { width: `${percent}%` } : undefined} />
       </div>
       <div className="ops-task-active-meta">
-        <b>{known ? `${done} / ${total}` : "扫描中"}</b>
+        <b>{waiting ? "等待资源释放" : known ? `${done} / ${total}` : "扫描中"}</b>
         <span>发起于 {formatFullTime(job.created_at)}</span>
       </div>
       {job.error && <div className="ops-task-active-error">{job.error}</div>}
@@ -218,6 +219,7 @@ export default function TaskRecords({
       ? { label: `已取消 ${counts.cancelled}`, tone: "is-warn" }
       : null,
     counts.failed ? { label: `失败 ${counts.failed}`, tone: "is-bad" } : null,
+    counts.waiting ? { label: `等待中 ${counts.waiting}`, tone: "is-warn" } : null,
     counts.running ? { label: `运行中 ${counts.running}`, tone: "" } : null,
   ].filter(Boolean) as { label: string; tone: string }[];
 
