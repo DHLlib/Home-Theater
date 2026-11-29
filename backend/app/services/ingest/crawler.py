@@ -1,10 +1,16 @@
-"""视频资源定时刮削器。
+"""视频资源定时刮削器（任务编排 facade）。
 
 架构：
 - 首次全量：遍历所有站点的所有分类的所有页，list + 批量 videolist
 - 日常增量：从第一页开始扫，遇旧即停，只处理新增/变更记录
 - 5分钟检测：查各站第一页，有新内容则自动触发增量
 - 状态持久化：AppConfig key="crawler_state"
+
+职责拆分（公开导入路径仍为 app.services.ingest.crawler）：
+- crawler.py：Crawler 编排 facade（任务状态机、全量/增量/补全流程）
+- crawler_fetch.py：list/videolist 请求、响应解析、分页与挑战页处理
+- crawler_persist.py：VideoCache upsert、批量提交、预聚合缓存刷新
+- crawler_state.py：取消信号、刮削日志、AppConfig 状态与统计快照
 
 统一维护任务适配：
 - 全量/增量/补全都可被 maintenance 协调器调度：stop_event 在页/批次边界
@@ -15,51 +21,74 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone, date
-
-from app.models import _utcnow
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from sqlalchemy.dialects.postgresql import insert as insert_cls
 
 from app.constants import (
     CRAWLER_BATCH_INSERT_SIZE,
     CRAWLER_BATCH_VIDEOLIST_SIZE,
     CRAWLER_INCREMENTAL_MAX_PAGES,
     CRAWLER_PAGE_CONCURRENCY,
-    CRAWLER_PAGE_SIZE_THRESHOLD,
     CRAWLER_VIDEOLIST_BATCH_SIZE,
     FULL_CRAWL_LOCK_TIMEOUT,
     RETRY_BASE_DELAY_SECONDS,
     RETRY_MAX_ATTEMPTS,
     WAF_CHALLENGE_BACKOFF_SECONDS,
 )
-from app.models import AggregatedVideoV3, AppConfig, Site, SiteRemoteCategory, VideoCache
-from app.services.playback import playback_guard
+from app.models import Site, SiteRemoteCategory, VideoCache, _utcnow
 from app.services.catalog.aggregator import (
     acquire_operation_lock,
     is_operation_in_progress,
-    normalize_title,
     refresh_aggregated_view,
     release_operation_lock,
 )
-from app.services.ingest.fill_status import fill_status_tracker
-from app.services.sources.source_client import (
-    SourceChallengeError,
-    SourceClient,
-    SourceHttpError,
+from app.services.ingest.crawler_fetch import (
+    build_detail_entry,
+    build_list_entry,
+    fetch_check_page,
+    fetch_fill_details,
+    fetch_list_page,
+    fetch_list_pages,
+    fetch_videolist,
+    is_final_page,
+    match_detail_entries,
+    split_page_items,
 )
+from app.services.ingest.crawler_persist import (
+    batch_get_cached_items,
+    batch_upsert_detail_fields,
+    batch_upsert_list_fields,
+    evict_if_overflow,
+    execute_upsert_with_retry,
+    get_cached_item,
+    refresh_aggregated_cache,
+    upsert_detail_fields,
+    upsert_list_fields,
+)
+from app.services.ingest.crawler_state import (
+    ProgressCallback,
+    add_log,
+    append_history_snapshot,
+    load_state,
+    save_state,
+    sleep_or_stop,
+    stop_requested,
+    update_stats_cache,
+)
+from app.services.ingest.fill_status import fill_status_tracker
+from app.services.sources.source_client import SourceChallengeError, SourceClient
 
 logger = logging.getLogger(__name__)
+
+# 兼容旧模块内私有 helper 名（历史测试/调用方可能按此引用）
+_stop_requested = stop_requested
+_sleep_or_stop = sleep_or_stop
 
 
 @dataclass
@@ -76,39 +105,6 @@ class FillChunkResult:
     filled: int
     failed: int
     blocked_error: str | None = None
-
-
-# videolist 返回这些状态码时视为站点级封禁：重试无意义，直接熔断该站剩余批次
-FILL_BLOCK_STATUS_CODES = (401, 403)
-
-ProgressCallback = Callable[[int, int, dict], Awaitable[None]]
-
-
-def _stop_requested(stop_event: asyncio.Event | None) -> bool:
-    return stop_event is not None and stop_event.is_set()
-
-
-async def _sleep_or_stop(stop_event: asyncio.Event | None, seconds: float) -> bool:
-    """可被取消信号打断的等待；返回 True 表示等待期间收到了取消。"""
-    if seconds <= 0:
-        return _stop_requested(stop_event)
-    if stop_event is None:
-        await asyncio.sleep(seconds)
-        return False
-    try:
-        await asyncio.wait_for(stop_event.wait(), timeout=seconds)
-    except asyncio.TimeoutError:
-        return False
-    return True
-
-
-def _challenge_blocked_message(exc: SourceChallengeError) -> str:
-    """人机校验持续不过时的可读原因：前端要能看出「不是没补，是被拦了」。"""
-    waited = int(sum(WAF_CHALLENGE_BACKOFF_SECONDS))
-    return (
-        f"站点人机校验拦截（HTTP {exc.status_code}），已等待重试 {waited} 秒仍未通过；"
-        "剩余条目跳过，请稍后再补全"
-    )
 
 
 class Crawler:
@@ -777,109 +773,34 @@ class Crawler:
     ) -> FillChunkResult:
         """处理一批（200 条）缺失条目，内部按 20 条/请求拆分子批。
 
-        与 _batch_videolist 的区别：逐条区分 filled/failed，且遇到
-        401/403 立即熔断返回 blocked_error，不再继续轰炸该站点。
-        WAF 人机校验（SourceChallengeError）单独处理：它是短时可恢复的，
-        按 WAF_CHALLENGE_BACKOFF_SECONDS 原地等待后重试同一批，只有连续
-        多次仍未通过才熔断——否则一次 Cloudflare 挑战就会让整站补全判死。
-        stop_event 在子批边界与等待期间响应取消。
+        请求、挑战页退避与 401/403 判定在 crawler_fetch.fetch_fill_details；
+        本方法只负责把已拿到的详情落库并换算 filled/affected（先落库再计数，
+        与旧实现一致：任何提前返回前都已请求到的详情都不会白丢）。
         """
+        outcome = await fetch_fill_details(
+            site,
+            client,
+            entries,
+            op=op,
+            stop_event=stop_event,
+            challenge_backoff=WAF_CHALLENGE_BACKOFF_SECONDS,
+        )
+
         affected: set[str] = set()
         filled = 0
-        failed = 0
-        detail_entries: list[dict] = []
-        challenge_waits: list[float] = []
-
-        async def _flush_details() -> None:
-            """落库本批已拿到的详情：任何提前返回前都必须先刷盘，否则白请求。"""
-            nonlocal filled
-            if not detail_entries:
-                return
+        if outcome.details:
             async with self._db_factory() as db:
                 affected.update(
-                    await self._batch_upsert_detail_fields(db, detail_entries)
+                    await self._batch_upsert_detail_fields(db, outcome.details)
                 )
-            filled += len(detail_entries)
-            detail_entries.clear()
+            filled = len(outcome.details)
 
-        for j in range(0, len(entries), CRAWLER_VIDEOLIST_BATCH_SIZE):
-            if _stop_requested(stop_event):
-                break
-            sub_batch = entries[j : j + CRAWLER_VIDEOLIST_BATCH_SIZE]
-            ids = [e["original_id"] for e in sub_batch]
-
-            details: list[dict] | None = None
-            while True:
-                try:
-                    await playback_guard.wait_until_idle()
-                    details = await client.videolist(ids=ids, op=op)
-                    challenge_waits.clear()
-                    break
-                except SourceChallengeError as exc:
-                    if len(challenge_waits) >= len(WAF_CHALLENGE_BACKOFF_SECONDS):
-                        logger.warning(
-                            "站点 %s 人机校验持续未通过（%s），暂停补全，剩余 %d 条未补",
-                            site.name, exc, len(entries) - j,
-                        )
-                        await _flush_details()
-                        return FillChunkResult(
-                            affected=affected,
-                            filled=filled,
-                            failed=failed,
-                            blocked_error=_challenge_blocked_message(exc),
-                        )
-                    delay = WAF_CHALLENGE_BACKOFF_SECONDS[len(challenge_waits)]
-                    challenge_waits.append(delay)
-                    logger.warning(
-                        "站点 %s 触发人机校验（%s），%.0f 秒后重试（第 %d/%d 次）",
-                        site.name, exc, delay,
-                        len(challenge_waits), len(WAF_CHALLENGE_BACKOFF_SECONDS),
-                    )
-                    if await _sleep_or_stop(stop_event, delay):
-                        # 等待期间收到取消：已拿到的先落库，剩余交给 _fill_site 收尾
-                        await _flush_details()
-                        return FillChunkResult(
-                            affected=affected, filled=filled, failed=failed
-                        )
-                except SourceHttpError as exc:
-                    if exc.status_code in FILL_BLOCK_STATUS_CODES:
-                        logger.warning(
-                            "站点 %s videolist 返回 HTTP %s，熔断该站剩余 %d 条",
-                            site.name, exc.status_code, len(entries) - j,
-                        )
-                        await _flush_details()
-                        return FillChunkResult(
-                            affected=affected, filled=filled, failed=failed,
-                            blocked_error=str(exc),
-                        )
-                    logger.warning("批量 videolist 站点 %s 失败: %s", site.name, exc)
-                    failed += len(sub_batch)
-                    break
-                except Exception as exc:
-                    logger.warning("批量 videolist 站点 %s 失败: %s", site.name, exc)
-                    failed += len(sub_batch)
-                    break
-
-            if details is None:
-                if _stop_requested(stop_event):
-                    break
-                continue
-            detail_map = {str(d.get("original_id", "")): d for d in details}
-            for entry in sub_batch:
-                d = detail_map.get(entry["original_id"])
-                if not d:
-                    # 请求成功但站点没返回这条：尝试过却没补上，记 failed
-                    failed += 1
-                    continue
-                detail_entry = self._build_detail_entry(site.id, d)
-                # 保留 list 阶段的分类信息（videolist 接口不返回 type_id）
-                detail_entry["type_id"] = entry.get("type_id")
-                detail_entry["type_name"] = entry.get("type_name")
-                detail_entries.append(detail_entry)
-
-        await _flush_details()
-        return FillChunkResult(affected=affected, filled=filled, failed=failed)
-
+        return FillChunkResult(
+            affected=affected,
+            filled=filled,
+            failed=outcome.failed,
+            blocked_error=outcome.blocked_error,
+        )
 
     async def check_one_site(self, site: Site) -> bool:
         """检测单个站点是否有更新。返回 True 表示需要刮削。
@@ -897,8 +818,7 @@ class Crawler:
             max_attempts=1,
         )
         try:
-            await playback_guard.wait_until_idle()
-            items = await client.list(t=None, pg=1, op="crawler_check")
+            items = await fetch_check_page(client)
         except Exception as exc:
             logger.warning("检测站点 %s 更新失败: %s", site.name, exc)
             return False
@@ -992,11 +912,13 @@ class Crawler:
                 while self._running and not _stop_requested(stop_event):
                     start_time = time.time()
                     # 并发拉取多页，减少等待时间
-                    tasks = [
-                        self._fetch_list_page(client, cat_id, p, op="crawler_full")
-                        for p in range(page, page + self.PAGE_CONCURRENCY)
-                    ]
-                    results = await asyncio.gather(*tasks)
+                    results = await self._fetch_list_pages(
+                        client,
+                        cat_id,
+                        page,
+                        self.PAGE_CONCURRENCY,
+                        op="crawler_full",
+                    )
 
                     reached_end = False
                     page_items_count = 0
@@ -1021,7 +943,7 @@ class Crawler:
                         last_vod_time = items[-1].get("updated_at")
 
                         # 页末检测：返回不足一页说明已到末尾
-                        if len(items) < CRAWLER_PAGE_SIZE_THRESHOLD:
+                        if is_final_page(items):
                             reached_end = True
                             break
 
@@ -1151,17 +1073,7 @@ class Crawler:
                         break
 
                     # 1. 先过滤：遇旧即停
-                    page_items: list[dict] = []
-                    for item in items:
-                        item_vod_time = item.get("updated_at")
-                        if (
-                            last_vod_time
-                            and item_vod_time
-                            and item_vod_time <= last_vod_time
-                        ):
-                            stopped = True
-                            break
-                        page_items.append(item)
+                    page_items, stopped = split_page_items(items, last_vod_time)
 
                     page_items_count = len(page_items)
                     new_count = 0
@@ -1218,7 +1130,7 @@ class Crawler:
 
                     if not stopped:
                         new_last_vod_time = items[-1].get("updated_at")
-                        if len(items) < CRAWLER_PAGE_SIZE_THRESHOLD:
+                        if is_final_page(items):
                             break
                         page += 1
 
@@ -1302,35 +1214,40 @@ class Crawler:
     async def _fetch_list_page(
         self, client: SourceClient, cat_id, page: int, op: str = "unknown"
     ) -> list[dict]:
-        """请求单页 list，带重试。
+        """请求单页 list（重试与挑战页退避在 crawler_fetch.fetch_list_page）。
 
-        人机校验（SourceChallengeError）单独处理：等待一次后重试，仍被拦就抛给
-        上层中止该站本轮。不能按分类逐个重试——一次爬取会放大成
-        「分类数 × 3 次」的请求（实测百度云 54 个分类就是 162 次），只会把站点
-        风控越打越热，整轮都补不回来。
+        退避/重试参数从本模块全局读取，保持
+        `crawler.WAF_CHALLENGE_BACKOFF_SECONDS` 的 monkeypatch 语义。
         """
-        challenge_waits = 0
-        for attempt in range(RETRY_MAX_ATTEMPTS):
-            try:
-                await playback_guard.wait_until_idle()
-                t = cat_id if cat_id is not None else None
-                items = await client.list(t=t, pg=page, op=op)
-                return items
-            except SourceChallengeError as exc:
-                if challenge_waits >= 1:
-                    raise
-                challenge_waits += 1
-                delay = WAF_CHALLENGE_BACKOFF_SECONDS[0]
-                logger.warning(
-                    "站点 %s list 触发人机校验（%s），%.0f 秒后重试一次",
-                    client.name, exc, delay,
-                )
-                await asyncio.sleep(delay)
-            except Exception:
-                if attempt < RETRY_MAX_ATTEMPTS - 1:
-                    await asyncio.sleep(RETRY_BASE_DELAY_SECONDS * (2 ** attempt))
-                continue
-        return []
+        return await fetch_list_page(
+            client,
+            cat_id,
+            page,
+            op=op,
+            challenge_backoff=WAF_CHALLENGE_BACKOFF_SECONDS,
+            retry_max_attempts=RETRY_MAX_ATTEMPTS,
+            retry_base_delay=RETRY_BASE_DELAY_SECONDS,
+        )
+
+    async def _fetch_list_pages(
+        self,
+        client: SourceClient,
+        cat_id,
+        start_page: int,
+        count: int,
+        op: str = "unknown",
+    ) -> list[list[dict]]:
+        """并发拉取分页窗口（分页并发在 crawler_fetch.fetch_list_pages）。"""
+        return await fetch_list_pages(
+            client,
+            cat_id,
+            start_page,
+            count,
+            op=op,
+            challenge_backoff=WAF_CHALLENGE_BACKOFF_SECONDS,
+            retry_max_attempts=RETRY_MAX_ATTEMPTS,
+            retry_base_delay=RETRY_BASE_DELAY_SECONDS,
+        )
 
     async def _batch_videolist(
         self,
@@ -1357,20 +1274,10 @@ class Crawler:
                 ids = [e["original_id"] for e in sub_batch]
 
                 try:
-                    await playback_guard.wait_until_idle()
-                    details = await client.videolist(ids=ids, op=op)
-                    detail_map = {str(d.get("original_id", "")): d for d in details}
-
-                    for entry in sub_batch:
-                        d = detail_map.get(entry["original_id"])
-                        if not d:
-                            continue
-                        detail_entry = self._build_detail_entry(site.id, d)
-                        # 保留 list 阶段的分类信息（videolist 接口不返回 type_id）
-                        detail_entry["type_id"] = entry.get("type_id")
-                        detail_entry["type_name"] = entry.get("type_name")
-                        detail_entries.append(detail_entry)
-
+                    details = await fetch_videolist(client, ids, op=op)
+                    detail_entries.extend(
+                        match_detail_entries(site.id, sub_batch, details).entries
+                    )
                 except Exception as exc:
                     logger.warning("批量 videolist 站点 %s 失败: %s", site.name, exc)
 
@@ -1382,280 +1289,83 @@ class Crawler:
 
         return BatchVideolistResult(affected=affected, filled=filled)
 
+    # ------------------------------------------------------------------
+    # 兼容转发：持久化实现在 crawler_persist.py
+    # ------------------------------------------------------------------
+
     async def _get_cached_item(
         self, db: AsyncSession, site_id: int, original_id: str
     ) -> VideoCache | None:
-        result = await db.execute(
-            select(VideoCache).where(
-                VideoCache.site_id == site_id,
-                VideoCache.original_id == original_id,
-            )
-        )
-        return result.scalar_one_or_none()
+        return await get_cached_item(db, site_id, original_id)
 
     async def _batch_get_cached_items(
         self, db: AsyncSession, site_id: int, original_ids: list[str]
     ) -> dict[str, VideoCache]:
         """批量查询缓存记录，返回 original_id -> VideoCache 的映射。"""
-        if not original_ids:
-            return {}
-        result = await db.execute(
-            select(VideoCache).where(
-                VideoCache.site_id == site_id,
-                VideoCache.original_id.in_(original_ids),
-            )
-        )
-        return {r.original_id: r for r in result.scalars().all()}
-
-    # ------------------------------------------------------------------
-    # 缓存淘汰（write-time eviction，上限 5000）
-    # ------------------------------------------------------------------
+        return await batch_get_cached_items(db, site_id, original_ids)
 
     async def _evict_if_overflow(self, db: AsyncSession) -> None:
         """取消 LRU 淘汰：本机/局域网部署，磁盘空间不是瓶颈，完整保留刮削数据。"""
-        pass
+        await evict_if_overflow(db)
 
     # ------------------------------------------------------------------
-    # 数据构建
+    # 数据构建（实现在 crawler_fetch.py）
     # ------------------------------------------------------------------
 
     @staticmethod
     def _build_list_entry(site_id: int, item: dict) -> dict:
-        title = item.get("title", "")
-        return {
-            "site_id": site_id,
-            "original_id": item.get("original_id", ""),
-            "title": title,
-            "norm_title": normalize_title(title),
-            "year": item.get("year"),
-            "type_id": item.get("type_id"),
-            "type_name": item.get("type"),
-            "remarks": item.get("remarks"),
-            "play_from": item.get("play_from"),
-            "source_updated_at": item.get("updated_at"),
-            "cached_at": _utcnow(),
-        }
+        return build_list_entry(site_id, item)
 
     @staticmethod
     def _build_detail_entry(site_id: int, item: dict) -> dict:
-        title = item.get("title", "")
-        return {
-            "site_id": site_id,
-            "original_id": item.get("original_id", ""),
-            "title": title,
-            "norm_title": normalize_title(title),
-            "year": item.get("year"),
-            "poster_url": item.get("poster_url"),
-            "intro": item.get("intro"),
-            "area": item.get("area"),
-            "actors": item.get("actors"),
-            "director": item.get("director"),
-            "play_url_raw": item.get("play_url_raw", ""),
-            "source_updated_at": item.get("updated_at"),
-            "has_detail": True,
-            "cached_at": _utcnow(),
-        }
+        return build_detail_entry(site_id, item)
 
     # ------------------------------------------------------------------
-    # DB upsert（list / detail 分开，避免互覆）
+    # DB upsert（实现在 crawler_persist.py）
     # ------------------------------------------------------------------
 
     async def _upsert_list_fields(self, db: AsyncSession, entry: dict):
-        stmt = insert_cls(VideoCache).values(**entry)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["site_id", "original_id"],
-            set_={
-                "title": entry.get("title"),
-                "norm_title": entry.get("norm_title"),
-                "year": entry.get("year"),
-                "type_id": entry.get("type_id"),
-                "type_name": entry.get("type_name"),
-                "remarks": entry.get("remarks"),
-                "play_from": entry.get("play_from"),
-                "source_updated_at": entry.get("source_updated_at"),
-                "cached_at": entry.get("cached_at"),
-            },
-        )
-        await db.execute(stmt)
-        await db.commit()
+        await upsert_list_fields(db, entry)
 
     async def _upsert_detail_fields(self, db: AsyncSession, entry: dict):
-        stmt = insert_cls(VideoCache).values(**entry)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["site_id", "original_id"],
-            set_={
-                "title": entry.get("title"),
-                "norm_title": entry.get("norm_title"),
-                "year": entry.get("year"),
-                "poster_url": entry.get("poster_url"),
-                "intro": entry.get("intro"),
-                "area": entry.get("area"),
-                "actors": entry.get("actors"),
-                "director": entry.get("director"),
-                "play_url_raw": entry.get("play_url_raw"),
-                "source_updated_at": entry.get("source_updated_at"),
-                "has_detail": True,
-                "cached_at": entry.get("cached_at"),
-            },
+        await upsert_detail_fields(db, entry)
+
+    async def _execute_upsert_with_retry(
+        self, db: AsyncSession, stmt, label: str
+    ) -> bool:
+        """执行 upsert 并提交，带重试；退避常量在模块级解析以支持测试替换。"""
+        return await execute_upsert_with_retry(
+            db,
+            stmt,
+            label,
+            retry_base_delay=RETRY_BASE_DELAY_SECONDS,
+            retry_max_attempts=RETRY_MAX_ATTEMPTS,
         )
-        await db.execute(stmt)
-        await db.commit()
+
+    async def _batch_upsert_list_fields(
+        self, db: AsyncSession, entries: list[dict]
+    ) -> set[str]:
+        # 退避参数从本模块全局解析：测试会 monkeypatch
+        # crawler.RETRY_BASE_DELAY_SECONDS，不能改成 persist 模块内的默认值
+        return await batch_upsert_list_fields(
+            db,
+            entries,
+            retry_base_delay=RETRY_BASE_DELAY_SECONDS,
+            retry_max_attempts=RETRY_MAX_ATTEMPTS,
+        )
+
+    async def _batch_upsert_detail_fields(
+        self, db: AsyncSession, entries: list[dict]
+    ) -> set[str]:
+        return await batch_upsert_detail_fields(
+            db,
+            entries,
+            retry_base_delay=RETRY_BASE_DELAY_SECONDS,
+            retry_max_attempts=RETRY_MAX_ATTEMPTS,
+        )
 
     # ------------------------------------------------------------------
-    # 批量 upsert（减少事务开销）
-    # ------------------------------------------------------------------
-
-    async def _execute_upsert_with_retry(self, db: AsyncSession, stmt, label: str) -> bool:
-        """执行 upsert 语句并提交，带重试。失败时回滚并退避重试，最终失败记 error 返回 False。
-
-        统一大/小批写入路径的异常处理：单批失败不再向上抛（不阻断后续批次），
-        而是收敛为日志 + False；调用方据此跳过 commit 成功后的让出/淘汰逻辑。
-        """
-        for attempt in range(RETRY_MAX_ATTEMPTS):
-            try:
-                await db.execute(stmt)
-                await db.commit()
-                return True
-            except Exception:
-                await db.rollback()
-                if attempt < RETRY_MAX_ATTEMPTS - 1:
-                    await asyncio.sleep(RETRY_BASE_DELAY_SECONDS * (2 ** attempt))
-                    continue
-                logger.error("批量写入最终失败 %s", label)
-                return False
-        return False
-
-    async def _batch_upsert_list_fields(self, db: AsyncSession, entries: list[dict]) -> set[str]:
-        affected: set[str] = set()
-        if not entries:
-            return affected
-        for e in entries:
-            nt = e.get("norm_title")
-            if nt:
-                affected.add(nt)
-        batch_size = 2000
-        if len(entries) >= batch_size:
-            total_batches = (len(entries) + batch_size - 1) // batch_size
-            for i in range(0, len(entries), batch_size):
-                batch = entries[i : i + batch_size]
-                stmt = insert_cls(VideoCache).values(batch)
-                stmt = stmt.on_conflict_do_update(
-                    index_elements=["site_id", "original_id"],
-                    set_={
-                        "title": stmt.excluded.title,
-                        "norm_title": stmt.excluded.norm_title,
-                        "year": stmt.excluded.year,
-                        "type_id": stmt.excluded.type_id,
-                        "type_name": stmt.excluded.type_name,
-                        "remarks": stmt.excluded.remarks,
-                        "play_from": stmt.excluded.play_from,
-                        "source_updated_at": stmt.excluded.source_updated_at,
-                        "cached_at": stmt.excluded.cached_at,
-                    },
-                )
-                ok = await self._execute_upsert_with_retry(
-                    db, stmt, f"列表字段 batch={i // batch_size + 1}/{total_batches}"
-                )
-                if ok:
-                    await self._evict_if_overflow(db)
-                    await asyncio.sleep(0)
-            return affected
-        stmt = insert_cls(VideoCache).values(entries)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["site_id", "original_id"],
-            set_={
-                "title": stmt.excluded.title,
-                "norm_title": stmt.excluded.norm_title,
-                "year": stmt.excluded.year,
-                "type_id": stmt.excluded.type_id,
-                "type_name": stmt.excluded.type_name,
-                "remarks": stmt.excluded.remarks,
-                "play_from": stmt.excluded.play_from,
-                "source_updated_at": stmt.excluded.source_updated_at,
-                "cached_at": stmt.excluded.cached_at,
-            },
-        )
-        ok = await self._execute_upsert_with_retry(db, stmt, "列表字段单批")
-        if ok:
-            await self._evict_if_overflow(db)
-            # 主动让出，避免刮削任务独占事件循环
-            await asyncio.sleep(0)
-        return affected
-
-    async def _batch_upsert_detail_fields(self, db: AsyncSession, entries: list[dict]) -> set[str]:
-        affected: set[str] = set()
-        if not entries:
-            return affected
-        for e in entries:
-            nt = e.get("norm_title")
-            if nt:
-                affected.add(nt)
-        batch_size = 2000
-        if len(entries) >= batch_size:
-            total_batches = (len(entries) + batch_size - 1) // batch_size
-            for i in range(0, len(entries), batch_size):
-                batch = entries[i : i + batch_size]
-                stmt = insert_cls(VideoCache).values(batch)
-                stmt = stmt.on_conflict_do_update(
-                    index_elements=["site_id", "original_id"],
-                    set_={
-                        "title": stmt.excluded.title,
-                        "norm_title": stmt.excluded.norm_title,
-                        "year": stmt.excluded.year,
-                        "poster_url": stmt.excluded.poster_url,
-                        "intro": stmt.excluded.intro,
-                        "area": stmt.excluded.area,
-                        "actors": stmt.excluded.actors,
-                        "director": stmt.excluded.director,
-                        "play_url_raw": stmt.excluded.play_url_raw,
-                        "has_detail": stmt.excluded.has_detail,
-                        # 保留 list 阶段分类信息（videolist 不返回 type_id）
-                        "type_id": stmt.excluded.type_id,
-                        "type_name": stmt.excluded.type_name,
-                        # 不覆盖 source_updated_at：list 阶段已写入，避免 videolist
-                        # 未返回 updated_at 时将其刷为 None
-                        "cached_at": stmt.excluded.cached_at,
-                    },
-                )
-                # 单 batch 失败不阻断后续批次
-                ok = await self._execute_upsert_with_retry(
-                    db, stmt, f"详情字段 batch={i // batch_size + 1}/{total_batches}"
-                )
-                if ok:
-                    await self._evict_if_overflow(db)
-                    await asyncio.sleep(0)
-            return affected
-        stmt = insert_cls(VideoCache).values(entries)
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["site_id", "original_id"],
-            set_={
-                "title": stmt.excluded.title,
-                "norm_title": stmt.excluded.norm_title,
-                "year": stmt.excluded.year,
-                "poster_url": stmt.excluded.poster_url,
-                "intro": stmt.excluded.intro,
-                "area": stmt.excluded.area,
-                "actors": stmt.excluded.actors,
-                "director": stmt.excluded.director,
-                "play_url_raw": stmt.excluded.play_url_raw,
-                "has_detail": stmt.excluded.has_detail,
-                # 保留 list 阶段分类信息（videolist 不返回 type_id）
-                "type_id": stmt.excluded.type_id,
-                "type_name": stmt.excluded.type_name,
-                # 不覆盖 source_updated_at：list 阶段已写入，避免 videolist
-                # 未返回 updated_at 时将其刷为 None
-                "cached_at": stmt.excluded.cached_at,
-            },
-        )
-        ok = await self._execute_upsert_with_retry(db, stmt, "详情字段单批")
-        if ok:
-            await self._evict_if_overflow(db)
-            # 主动让出，避免刮削任务独占事件循环
-            await asyncio.sleep(0)
-        return affected
-
-    # ------------------------------------------------------------------
-    # 日志
+    # 日志与状态（实现在 crawler_state.py）
     # ------------------------------------------------------------------
 
     async def _add_log(
@@ -1671,291 +1381,45 @@ class Crawler:
         duration_ms: int,
     ):
         """记录单页刮削日志，仅保留当天日志，最多 50 条。"""
-        # 解析分类名称（远程分类快照）
-        type_name = "全部"
-        if category is not None:
-            async with self._db_factory() as db:
-                remote = (
-                    await db.execute(
-                        select(SiteRemoteCategory.name).where(
-                            SiteRemoteCategory.site_id == site.id,
-                            SiteRemoteCategory.remote_id == str(category),
-                        )
-                    )
-                ).scalar_one_or_none()
-                if remote:
-                    type_name = remote
-
-        self._logs.append({
-            "timestamp": _utcnow().isoformat(),
-            "site_id": site.id,
-            "site_name": site.name,
-            "category": type_name,
-            "page": page,
-            "crawl_type": crawl_type,
-            "items_count": items_count,
-            "new_count": new_count,
-            "update_count": update_count,
-            "duration_ms": duration_ms,
-        })
-
-        # 仅保留当天日志（timestamp 为 naive UTC，按本地时区展示）
-        today = date.today()
-        self._logs = deque(
-            [
-                log
-                for log in self._logs
-                if (
-                    datetime.fromisoformat(log["timestamp"]).replace(tzinfo=timezone.utc)
-                    .astimezone().date() == today
-                )
-            ],
-            maxlen=50,
+        self._logs = await add_log(
+            self._logs,
+            self._db_factory,
+            site=site,
+            category=category,
+            page=page,
+            crawl_type=crawl_type,
+            items_count=items_count,
+            new_count=new_count,
+            update_count=update_count,
+            duration_ms=duration_ms,
         )
-
-    # ------------------------------------------------------------------
-    # 状态持久化
-    # ------------------------------------------------------------------
 
     async def _load_state(self) -> dict:
-        async with self._db_factory() as db:
-            result = await db.execute(
-                select(AppConfig).where(AppConfig.key == self.STATE_KEY)
-            )
-            row = result.scalar_one_or_none()
-            if row:
-                return json.loads(row.value)
-            return {}
-
-    async def _update_stats_cache(self, force: bool = False):
-        """将统计结果预计算并写入 AppConfig，供看板 O(1) 读取。
-
-        控制策略：
-        - 默认每 15 分钟最多计算一次，避免频繁查询
-        - 每次计算时追加一个历史快照到 crawler_stats_history
-        """
-        from sqlalchemy import case
-
-        async with self._db_factory() as db:
-            # --- 15 分钟间隔控制 ---
-            MIN_INTERVAL_SECONDS = 15 * 60
-            if not force:
-                cache_result = await db.execute(
-                    select(AppConfig).where(AppConfig.key == self.STATS_KEY)
-                )
-                cache_row = cache_result.scalar_one_or_none()
-                if cache_row:
-                    try:
-                        old = json.loads(cache_row.value)
-                        computed_at = old.get("computed_at")
-                        if computed_at:
-                            last = datetime.fromisoformat(computed_at)
-                            if last.tzinfo is not None:
-                                last = last.replace(tzinfo=None)
-                            if (_utcnow() - last).total_seconds() < MIN_INTERVAL_SECONDS:
-                                return  # 不到 15 分钟，跳过
-                    except (json.JSONDecodeError, ValueError):
-                        pass
-
-            # 站点分组统计
-            site_result = await db.execute(
-                select(
-                    VideoCache.site_id,
-                    func.count().label("cnt"),
-                    func.sum(case((VideoCache.has_detail.is_(True), 1), else_=0)).label(
-                        "detail_cnt"
-                    ),
-                )
-                .group_by(VideoCache.site_id)
-            )
-            site_rows = site_result.all()
-
-            site_ids = [r.site_id for r in site_rows]
-            site_map = {}
-            if site_ids:
-                sites_result = await db.execute(
-                    select(Site.id, Site.name).where(Site.id.in_(site_ids))
-                )
-                site_map = {sid: name for sid, name in sites_result.all()}
-
-            by_site = [
-                {
-                    "site_id": r.site_id,
-                    "site_name": site_map.get(r.site_id, f"站点 {r.site_id}"),
-                    "count": r.cnt,
-                    "with_detail": int(r.detail_cnt or 0),
-                    "without_detail": r.cnt - int(r.detail_cnt or 0),
-                }
-                for r in site_rows
-            ]
-
-            # 全局统计
-            global_result = await db.execute(
-                select(
-                    func.count().label("total"),
-                    func.sum(case((VideoCache.has_detail.is_(True), 1), else_=0)).label(
-                        "with_detail"
-                    ),
-                    func.max(VideoCache.source_updated_at).label("last_updated"),
-                ).select_from(VideoCache)
-            )
-            global_row = global_result.one()
-
-            # 聚合后视频数
-            aggregated_count_result = await db.execute(
-                select(func.count()).select_from(AggregatedVideoV3)
-            )
-            aggregated_count = aggregated_count_result.scalar_one() or 0
-
-            total = global_row.total or 0
-            with_detail = int(global_row.with_detail or 0)
-            without_detail = total - with_detail
-
-            stats = {
-                "total": total,
-                "by_site": by_site,
-                "with_detail": with_detail,
-                "without_detail": without_detail,
-                "aggregated_count": aggregated_count,
-                "last_updated_at": global_row.last_updated,
-                "computed_at": _utcnow().isoformat(),
-            }
-
-            # --- 保存当前 stats ---
-            stmt = insert_cls(AppConfig).values(
-                key=self.STATS_KEY,
-                value=json.dumps(stats),
-                updated_at=_utcnow(),
-            )
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["key"],
-                set_={
-                    "value": json.dumps(stats),
-                    "updated_at": _utcnow(),
-                },
-            )
-            await db.execute(stmt)
-
-            # --- 保存历史快照（同一事务） ---
-            await self._append_history_snapshot(
-                db, global_row.total or 0, int(global_row.with_detail or 0)
-            )
-
-            await db.commit()
-
-    async def _append_history_snapshot(self, db, total: int, with_detail: int):
-        """向 crawler_stats_history 追加一个快照，保留最近 30 天。
-
-        每个快照：{ts: ISO时间, total: 总刮削数, with_detail: 已补全数}
-        每天最多 96 个点（15 分钟间隔），30 天 ≈ 2880 条记录。
-        """
-        HISTORY_KEY = "crawler_stats_history"
-        MAX_HISTORY_DAYS = 30
-        MAX_POINTS = MAX_HISTORY_DAYS * 24 * 4  # 30天 * 每天96个点
-
-        now_iso = _utcnow().isoformat()
-        new_point = {"ts": now_iso, "total": total, "with_detail": with_detail}
-
-        # 读取现有历史
-        result = await db.execute(
-            select(AppConfig).where(AppConfig.key == HISTORY_KEY)
-        )
-        row = result.scalar_one_or_none()
-        history = []
-        if row:
-            try:
-                history = json.loads(row.value)
-                if not isinstance(history, list):
-                    history = []
-            except json.JSONDecodeError:
-                history = []
-
-        # 追加新点，去重（同一天同一小时只保留最新的，避免重复计算）
-        # 简单策略：直接追加，然后按时间排序截断
-        history.append(new_point)
-        history.sort(key=lambda x: x["ts"])
-
-        # 截断：只保留最近 MAX_POINTS 条
-        if len(history) > MAX_POINTS:
-            history = history[-MAX_POINTS:]
-
-        stmt = insert_cls(AppConfig).values(
-            key=HISTORY_KEY,
-            value=json.dumps(history),
-            updated_at=_utcnow(),
-        )
-        stmt = stmt.on_conflict_do_update(
-            index_elements=["key"],
-            set_={
-                "value": json.dumps(history),
-                "updated_at": _utcnow(),
-            },
-        )
-        await db.execute(stmt)
-        # commit 由调用方 _update_stats_cache 统一执行
-
-    # ------------------------------------------------------------------
-    # 预聚合缓存刷新（双缓冲）
-    # ------------------------------------------------------------------
-
-    async def _refresh_aggregated_cache(self, affected_norm_titles: set[str] | None = None):
-        """刷新预聚合缓存：增量刷新，带 60 秒防抖。"""
-        if affected_norm_titles:
-            self._pending_norm_titles.update(affected_norm_titles)
-
-        MIN_REFRESH_INTERVAL = 60
-        async with self._refresh_lock:
-            async with self._db_factory() as db:
-                result = await db.execute(
-                    select(AppConfig).where(AppConfig.key == "aggregated_cache_computed_at")
-                )
-                row = result.scalar_one_or_none()
-                if row and row.value:
-                    try:
-                        last = datetime.fromisoformat(row.value)
-                        if last.tzinfo is not None:
-                            last = last.replace(tzinfo=None)
-                        if (_utcnow() - last).total_seconds() < MIN_REFRESH_INTERVAL:
-                            return
-                    except ValueError:
-                        pass
-
-                to_refresh = set(self._pending_norm_titles)
-                if not to_refresh:
-                    return
-
-                ok = await refresh_aggregated_view(
-                    db, affected_norm_titles=to_refresh
-                )
-                if ok:
-                    # 仅移除已刷新成功的 title；刷新期间新进入的 title 保留待下次处理
-                    self._pending_norm_titles -= to_refresh
-                    now = _utcnow()
-                    stmt = insert_cls(AppConfig).values(
-                        key="aggregated_cache_computed_at",
-                        value=now.isoformat(),
-                        updated_at=now,
-                    )
-                    stmt = stmt.on_conflict_do_update(
-                        index_elements=["key"],
-                        set_={"value": now.isoformat(), "updated_at": now},
-                    )
-                    await db.execute(stmt)
-                    await db.commit()
+        return await load_state(self._db_factory, self.STATE_KEY)
 
     async def _save_state(self, state: dict):
-        async with self._db_factory() as db:
-            stmt = insert_cls(AppConfig).values(
-                key=self.STATE_KEY,
-                value=json.dumps(state),
-                updated_at=_utcnow(),
-            )
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["key"],
-                set_={
-                    "value": json.dumps(state),
-                    "updated_at": _utcnow(),
-                },
-            )
-            await db.execute(stmt)
-            await db.commit()
+        await save_state(self._db_factory, self.STATE_KEY, state)
+
+    async def _update_stats_cache(self, force: bool = False):
+        """将统计结果预计算并写入 AppConfig，供看板 O(1) 读取。"""
+        await update_stats_cache(self._db_factory, self.STATS_KEY, force=force)
+
+    async def _append_history_snapshot(self, db, total: int, with_detail: int):
+        """向 crawler_stats_history 追加一个快照，保留最近 30 天。"""
+        await append_history_snapshot(db, total, with_detail)
+
+    # ------------------------------------------------------------------
+    # 预聚合缓存刷新（实现在 crawler_persist.py）
+    # ------------------------------------------------------------------
+
+    async def _refresh_aggregated_cache(
+        self, affected_norm_titles: set[str] | None = None
+    ):
+        """刷新预聚合缓存：增量刷新，带 60 秒防抖。"""
+        await refresh_aggregated_cache(
+            self._db_factory,
+            self._pending_norm_titles,
+            self._refresh_lock,
+            affected_norm_titles,
+            refresh_fn=refresh_aggregated_view,
+        )
