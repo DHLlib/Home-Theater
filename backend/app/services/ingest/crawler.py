@@ -34,6 +34,7 @@ from app.constants import (
     CRAWLER_BATCH_INSERT_SIZE,
     CRAWLER_BATCH_VIDEOLIST_SIZE,
     CRAWLER_INCREMENTAL_MAX_PAGES,
+    CRAWLER_BOOTSTRAP_SITE_CONCURRENCY,
     CRAWLER_PAGE_CONCURRENCY,
     CRAWLER_VIDEOLIST_BATCH_SIZE,
     FULL_CRAWL_LOCK_TIMEOUT,
@@ -293,6 +294,76 @@ class Crawler:
             "error": error,
             "progress_completed": total,
             "progress_total": total,
+        }
+
+    async def run_bootstrap(
+        self,
+        site_ids: list[int],
+        stop_event: asyncio.Event | None = None,
+        progress: ProgressCallback | None = None,
+    ) -> dict:
+        """新站初次采集：按站点执行 full，不持有全局操作锁。
+
+        批量嗅探添加的新站不应该触发一次全局 crawl.full 把所有站点锁住；
+        bootstrap 只处理指定站点，站点间最多并发 2 个，单站仍复用
+        _crawl_site_full 的站点锁和增量聚合刷新。
+        """
+        if not site_ids:
+            return {"state": "done", "details": {"sites": []}}
+        async with self._db_factory() as db:
+            sites = (
+                await db.execute(
+                    select(Site)
+                    .where(Site.id.in_(site_ids))
+                    .order_by(Site.id)
+                )
+            ).scalars().all()
+        if not sites:
+            return {"state": "failed", "error": "站点不存在", "details": {"sites": []}}
+
+        semaphore = asyncio.Semaphore(CRAWLER_BOOTSTRAP_SITE_CONCURRENCY)
+        results: list[dict] = []
+        completed = 0
+        total = len(sites)
+
+        async def _bootstrap_one(site: Site) -> None:
+            nonlocal completed
+            async with semaphore:
+                ok = False
+                if self._running and not _stop_requested(stop_event):
+                    ok = await self._crawl_site_full(site, stop_event=stop_event)
+                results.append(
+                    {"site_id": site.id, "site_name": site.name, "ok": ok}
+                )
+                completed += 1
+                if progress is not None:
+                    await progress(completed, total, {})
+
+        await asyncio.gather(*[_bootstrap_one(site) for site in sites])
+        results.sort(key=lambda item: item["site_id"])
+        ok_count = sum(1 for item in results if item["ok"])
+        cancelled = _stop_requested(stop_event)
+        if cancelled:
+            state = "partial" if ok_count else "failed"
+            error = "已取消"
+        elif ok_count == total:
+            state = "done"
+            error = None
+        elif ok_count:
+            state = "partial"
+            error = "部分站点初始化失败"
+        else:
+            state = "failed"
+            error = "所有站点初始化失败"
+        logger.info(
+            "新站 bootstrap 完成 sites=%d ok=%d state=%s", total, ok_count, state
+        )
+        return {
+            "state": state,
+            "error": error,
+            "progress_completed": completed,
+            "progress_total": total,
+            "details": {"sites": results},
         }
 
     async def _run_full_crawl_for_sites(

@@ -486,7 +486,7 @@ async def batch_add(
             results[index].site_id = site.id
         for site in new_sites:
             await _sync_site_remote_categories(site, db)
-        await _submit_lifecycle_crawl(new_sites)
+        await _submit_bootstrap(new_sites)
 
         try:
             from app.services.operations.maintenance import maintenance_coordinator
@@ -515,50 +515,48 @@ async def batch_add(
     )
 
 
-async def _submit_lifecycle_crawl(new_sites: list[Site]) -> None:
-    """为嗅探添加的站点提交全量刮削（lifecycle）。
+async def _submit_bootstrap(new_sites: list[Site]) -> None:
+    """为批量添加的新站提交 bootstrap，不再触发全局 crawl.full。
 
-    crawl.full 是全局同类型去重：单站走 trigger_full_crawl，多站合并为
-    一个带站点集合的任务，避免后续站点被去重丢弃而漏抓。
+    新站初始化只处理本次新增站点，不持有全局操作锁；站点间并发由
+    Crawler.run_bootstrap 控制（默认 2）。
     """
-    if scheduler_module.crawler is None:
-        logger.info("crawler 未运行，嗅探添加的 %d 个站点留待启动刮削", len(new_sites))
+    if not new_sites:
         return
-    crawler = scheduler_module.crawler
-    try:
-        if len(new_sites) == 1:
-            await crawler.trigger_full_crawl(new_sites[0].id)
-            return
+    if scheduler_module.crawler is None:
+        logger.info("crawler 未运行，新站 bootstrap 留待启动后处理")
+        return
 
+    new_ids = [s.id for s in new_sites]
+
+    async def _bootstrap(ctx, _ids: list[int] = new_ids):
+        active = scheduler_module.crawler
+        if active is None:
+            return {"state": "skipped", "error": "刮削器未运行"}
+        return await active.run_bootstrap(
+            _ids,
+            stop_event=ctx.cancel_event,
+            progress=ctx.progress,
+        )
+
+    try:
         from app.services.operations.maintenance import maintenance_coordinator
 
-        new_ids = [s.id for s in new_sites]
-
-        async def _batch_full(ctx, _ids: list[int] = new_ids):
-            active = scheduler_module.crawler
-            if active is None:
-                return {"state": "skipped", "error": "刮削器未运行"}
-            return await active.run_full_crawl(
-                site_ids=_ids,
-                stop_event=ctx.cancel_event,
-                progress=ctx.progress,
-            )
-
         job = await maintenance_coordinator.submit(
-            "crawl.full", _batch_full, trigger="lifecycle"
+            "site.bootstrap", _bootstrap, trigger="lifecycle"
         )
         if job.get("deduplicated"):
             logger.info(
-                "嗅探添加的 %d 个站点全量刮削被去重：已有任务 %s 在运行",
-                len(new_ids),
+                "新站 bootstrap 已存在活动任务 %s，本次 %d 个站点未重复提交",
                 job["id"],
+                len(new_ids),
             )
         else:
             logger.info(
-                "嗅探添加的 %d 个站点已提交全量刮削 job=%s", len(new_ids), job["id"]
+                "新站 bootstrap 已提交 job=%s sites=%d", job["id"], len(new_ids)
             )
     except Exception:
-        logger.exception("提交嗅探站点全量刮削失败")
+        logger.exception("提交新站 bootstrap 失败")
 
 
 @router.get("/export", response_model=SiteExportOut)

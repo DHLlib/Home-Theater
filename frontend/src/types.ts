@@ -541,6 +541,7 @@ export type MaintenanceKind =
   | "crawl.incremental"
   | "detail.fill"
   | "cache.cleanup"
+  | "site.bootstrap"
   | "site.discover";
 
 export type MaintenanceState =

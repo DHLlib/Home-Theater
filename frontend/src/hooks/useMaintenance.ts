@@ -53,6 +53,7 @@ export const MAINTENANCE_KIND_LABEL: Record<MaintenanceKind, string> = {
   "crawl.incremental": "增量刮削",
   "detail.fill": "videolist 补全",
   "cache.cleanup": "失效资源清理",
+  "site.bootstrap": "新站初始化",
   "site.discover": "站点探测",
 };
 

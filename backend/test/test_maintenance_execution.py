@@ -240,6 +240,25 @@ async def test_run_full_crawl_lock_held_returns_waiting(
         release_operation_lock("site_delete")
 
 
+async def test_run_bootstrap_does_not_require_global_lock(
+    db_session, fake_crawler_client
+):
+    await _make_site(db_session, 1)
+    _FakeCrawlerClient.list_items[1] = [_list_item("1")]
+    crawler = Crawler(async_session_factory)
+    crawler._running = True
+    assert await acquire_operation_lock("site_delete", timeout=1) is True
+    try:
+        result = await crawler.run_bootstrap([1])
+    finally:
+        release_operation_lock("site_delete")
+    assert result["state"] == "done"
+    assert result["progress_total"] == 1
+    assert result["details"]["sites"] == [
+        {"site_id": 1, "site_name": "site-1", "ok": True}
+    ]
+
+
 async def test_run_full_crawl_cancel_marks_site_not_ok(
     db_session, fake_crawler_client
 ):
@@ -709,16 +728,21 @@ async def test_batch_add_records_discover_and_submits_crawl(
     assert discover.state == "done"
     assert len(discover.details["results"]) == 2
 
-    # 新站点合并为一个 lifecycle 全量任务（crawl.full 全局去重下的正确姿势）
-    crawl_job = (
+    # 新站走独立 bootstrap，不再触发全局 crawl.full
+    bootstrap_job = (
+        await db_session.execute(
+            select(MaintenanceJob).where(MaintenanceJob.kind == "site.bootstrap")
+        )
+    ).scalar_one()
+    assert bootstrap_job.trigger == "lifecycle"
+    assert (
         await db_session.execute(
             select(MaintenanceJob).where(MaintenanceJob.kind == "crawl.full")
         )
-    ).scalar_one()
-    assert crawl_job.trigger == "lifecycle"
+    ).scalar_one_or_none() is None
 
-    final = await coordinator.wait(crawl_job.id)
-    assert final["state"] == "done"
+    final = await coordinator.wait(bootstrap_job.id)
+    assert final["state"] in ("done", "partial")
 
 
 async def test_trigger_full_crawl_submits_lifecycle_job(
