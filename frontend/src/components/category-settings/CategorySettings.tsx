@@ -359,6 +359,23 @@ export default function CategorySettings() {
     );
   }, [availableFiltered]);
 
+  useEffect(() => {
+    if (!query.trim() || availableFiltered.length === 0) return;
+    // 搜索结果默认全部展开，避免用户还要逐个点开站点/父分类找匹配项。
+    setSiteExpanded((prev) => {
+      const next = new Set(prev);
+      for (const item of availableFiltered) next.add(item.site_id);
+      return next;
+    });
+    setParentExpanded((prev) => {
+      const next = new Set(prev);
+      for (const item of availableFiltered) {
+        next.add(parentKey(item.site_id, item.parent_name));
+      }
+      return next;
+    });
+  }, [query, availableFiltered]);
+
   const deleteNode = useMemo(
     () => (overview && deleteTarget ? findNode(overview.categories, deleteTarget.id) : null),
     [overview, deleteTarget]
