@@ -537,6 +537,7 @@ async def _submit_bootstrap(new_sites: list[Site]) -> None:
             _ids,
             stop_event=ctx.cancel_event,
             progress=ctx.progress,
+            job_id=ctx.job_id,
         )
 
     try:

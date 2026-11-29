@@ -54,7 +54,9 @@ async def trigger_full():
 
     async def _handler(ctx):
         return await crawler.run_full_crawl(
-            stop_event=ctx.cancel_event, progress=ctx.progress
+            stop_event=ctx.cancel_event,
+            progress=ctx.progress,
+            job_id=ctx.job_id,
         )
 
     job = await maintenance_coordinator.submit(
@@ -82,7 +84,10 @@ async def trigger_incremental(site_id: int):
 
     async def _handler(ctx):
         return await crawler.run_incremental(
-            site_id, stop_event=ctx.cancel_event, progress=ctx.progress
+            site_id,
+            stop_event=ctx.cancel_event,
+            progress=ctx.progress,
+            job_id=ctx.job_id,
         )
 
     job = await maintenance_coordinator.submit(
@@ -136,7 +141,10 @@ async def fill_videolist(
 
     async def _handler(ctx):
         return await crawler.run_fill_job(
-            site_id, cancel_event=ctx.cancel_event, progress=ctx.progress
+            site_id,
+            cancel_event=ctx.cancel_event,
+            progress=ctx.progress,
+            job_id=ctx.job_id,
         )
 
     job = await maintenance_coordinator.submit(

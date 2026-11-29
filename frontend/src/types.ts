@@ -580,6 +580,22 @@ export interface MaintenanceJob {
   queue_position?: number | null;
 }
 
+export interface MaintenanceTask {
+  id: string;
+  job_id: string;
+  kind: string;
+  site_id: number | null;
+  site_name: string | null;
+  state: string;
+  progress_completed: number;
+  progress_total: number;
+  details: Record<string, unknown>;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
 export interface MaintenanceProgressEvent {
   job_id: string;
   kind: MaintenanceKind;

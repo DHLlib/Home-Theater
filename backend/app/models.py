@@ -591,6 +591,35 @@ class MaintenanceJob(Base):
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
 
+class MaintenanceTask(Base):
+    """维护 Job 下的站点级子任务。
+
+    Job 负责用户可见的一次操作，Task 负责单个站点/阶段的执行状态。
+    不建外键，保留站点删除后的历史；协调器重启时随 Job 一起展示。
+    """
+
+    __tablename__ = "maintenance_tasks"
+    __table_args__ = (
+        Index("ix_maintenance_tasks_job_id", "job_id"),
+        Index("ix_maintenance_tasks_state", "state"),
+        Index("ix_maintenance_tasks_site_id", "site_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)  # uuid4 hex
+    job_id: Mapped[str] = mapped_column(String, nullable=False)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
+    site_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    site_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    state: Mapped[str] = mapped_column(String, default="queued", nullable=False)
+    progress_completed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    progress_total: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
 class AppConfig(Base):
     __tablename__ = "app_config"
 

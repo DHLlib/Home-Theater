@@ -49,6 +49,7 @@ from app.services.catalog.aggregator import (
     refresh_aggregated_view,
     release_operation_lock,
 )
+from app.services.operations.tasks import TaskTracker
 from app.services.ingest.crawler_fetch import (
     build_detail_entry,
     build_list_entry,
@@ -143,6 +144,7 @@ class Crawler:
         self,
         stop_event: asyncio.Event | None = None,
         progress: ProgressCallback | None = None,
+        job_id: str | None = None,
     ) -> dict:
         """启动时检查是否需要刮削（由 scheduler 以 crawl.full/startup 任务包装调用）。
 
@@ -169,7 +171,9 @@ class Crawler:
             if not cached_site_ids:
                 # 完全首次启动
                 logger.info("首次启动检测到 %d 个站点，启动全量刮削", len(sites))
-                return await self.run_full_crawl(stop_event=stop_event, progress=progress)
+                return await self.run_full_crawl(
+                    stop_event=stop_event, progress=progress, job_id=job_id
+                )
 
             # 检查是否有新站点（从未刮削过）
             new_sites = [s for s in sites if s.id not in cached_site_ids]
@@ -181,6 +185,7 @@ class Crawler:
                     site_ids=[s.id for s in new_sites],
                     stop_event=stop_event,
                     progress=progress,
+                    job_id=job_id,
                 )
 
             return {"state": "done", "details": {"sites": []}}
@@ -205,6 +210,7 @@ class Crawler:
                 site_id=site_id,
                 stop_event=ctx.cancel_event,
                 progress=ctx.progress,
+                job_id=ctx.job_id,
             )
 
         job = await maintenance_coordinator.submit(
@@ -225,6 +231,7 @@ class Crawler:
         stop_event: asyncio.Event | None = None,
         progress: ProgressCallback | None = None,
         site_ids: list[int] | None = None,
+        job_id: str | None = None,
     ) -> dict:
         """全量刮削（全部站点、单个站点或指定站点集合；站点间并发最多 2 个）。
 
@@ -262,9 +269,17 @@ class Crawler:
             if not sites:
                 return {"state": "skipped", "error": "没有可刮削的启用站点"}
 
+            tracker = TaskTracker(self._db_factory, job_id, "crawl.full") if job_id else None
+            if tracker is not None:
+                await tracker.ensure_many(sites)
             results = await self._run_full_crawl_for_sites(
-                sites, stop_event=stop_event, progress=progress
+                sites,
+                stop_event=stop_event,
+                progress=progress,
+                tracker=tracker,
             )
+            if tracker is not None and _stop_requested(stop_event):
+                await tracker.finish_pending("cancelled", "已取消")
         finally:
             release_operation_lock(lock_op)
 
@@ -301,6 +316,7 @@ class Crawler:
         site_ids: list[int],
         stop_event: asyncio.Event | None = None,
         progress: ProgressCallback | None = None,
+        job_id: str | None = None,
     ) -> dict:
         """新站初次采集：按站点执行 full，不持有全局操作锁。
 
@@ -325,13 +341,28 @@ class Crawler:
         results: list[dict] = []
         completed = 0
         total = len(sites)
+        tracker = TaskTracker(self._db_factory, job_id, "site.bootstrap") if job_id else None
+        if tracker is not None:
+            await tracker.ensure_many(sites)
 
         async def _bootstrap_one(site: Site) -> None:
             nonlocal completed
             async with semaphore:
+                if tracker is not None:
+                    await tracker.start(site.id, site_name=site.name)
                 ok = False
                 if self._running and not _stop_requested(stop_event):
                     ok = await self._crawl_site_full(site, stop_event=stop_event)
+                if tracker is not None:
+                    await tracker.finish(
+                        site.id,
+                        "cancelled"
+                        if _stop_requested(stop_event)
+                        else ("done" if ok else "failed"),
+                        error="已取消" if _stop_requested(stop_event) else (
+                            None if ok else "站点初始化失败"
+                        ),
+                    )
                 results.append(
                     {"site_id": site.id, "site_name": site.name, "ok": ok}
                 )
@@ -340,6 +371,9 @@ class Crawler:
                     await progress(completed, total, {})
 
         await asyncio.gather(*[_bootstrap_one(site) for site in sites])
+        if tracker is not None:
+            if _stop_requested(stop_event):
+                await tracker.finish_pending("cancelled", "已取消")
         results.sort(key=lambda item: item["site_id"])
         ok_count = sum(1 for item in results if item["ok"])
         cancelled = _stop_requested(stop_event)
@@ -371,6 +405,7 @@ class Crawler:
         sites: list[Site],
         stop_event: asyncio.Event | None = None,
         progress: ProgressCallback | None = None,
+        tracker: TaskTracker | None = None,
     ) -> list[dict]:
         """对指定站点列表执行全量刮削（站点间并发，最多 2 个同时）。
 
@@ -392,7 +427,19 @@ class Crawler:
                 completed += 1
                 return
             async with semaphore:
+                if tracker is not None:
+                    await tracker.start(site.id, site_name=site.name)
                 ok = await self._crawl_site_full(site, stop_event=stop_event)
+                if tracker is not None:
+                    await tracker.finish(
+                        site.id,
+                        "cancelled"
+                        if _stop_requested(stop_event)
+                        else ("done" if ok else "failed"),
+                        error="已取消" if _stop_requested(stop_event) else (
+                            None if ok else "站点刮削失败"
+                        ),
+                    )
             results.append({"site_id": site.id, "site_name": site.name, "ok": ok})
             completed += 1
             if progress is not None:
@@ -406,12 +453,14 @@ class Crawler:
         site_id: int,
         stop_event: asyncio.Event | None = None,
         progress: ProgressCallback | None = None,
+        job_id: str | None = None,
     ) -> dict:
         """对指定站点执行增量更新；同站全量/增量互斥，忙时返回 skipped。"""
         if self._site_status.get(site_id) in ("full_crawling", "incremental_running"):
             return {"state": "waiting", "error": f"等待站点 {site_id} 当前刮削任务结束"}
 
         self._site_status[site_id] = "incremental_running"
+        tracker: TaskTracker | None = None
         try:
             async with self._db_factory() as db:
                 site_result = await db.execute(select(Site).where(Site.id == site_id))
@@ -420,6 +469,9 @@ class Crawler:
             if not site:
                 return {"state": "skipped", "error": f"站点 {site_id} 不存在"}
 
+            tracker = TaskTracker(self._db_factory, job_id, "crawl.incremental") if job_id else None
+            if tracker is not None:
+                await tracker.start(site.id, site_name=site.name, progress_total=1)
             completed = await self._crawl_site_incremental(
                 site, stop_event=stop_event
             )
@@ -427,15 +479,17 @@ class Crawler:
             # 人机校验是站点级信号：本轮直接中止，等下一轮调度重试，
             # 不能按分类/页逐个硬试
             logger.warning("增量更新站点 %s 被人机校验拦截: %s", site_id, exc)
-            return {
-                "state": "failed",
-                "error": (
-                    f"站点人机校验拦截（HTTP {exc.status_code}），本轮已中止，"
-                    "稍后按调度自动重试"
-                ),
-            }
+            error = (
+                f"站点人机校验拦截（HTTP {exc.status_code}），本轮已中止，"
+                "稍后按调度自动重试"
+            )
+            if tracker is not None:
+                await tracker.finish(site_id, "failed", error=error)
+            return {"state": "failed", "error": error}
         except Exception as exc:
             logger.warning("增量更新站点 %s 失败: %s", site_id, exc)
+            if tracker is not None:
+                await tracker.finish(site_id, "failed", error=str(exc))
             return {"state": "failed", "error": str(exc)}
         finally:
             self._site_status[site_id] = "idle"
@@ -444,12 +498,21 @@ class Crawler:
             await progress(1, 1, {})
         if _stop_requested(stop_event) or not completed:
             # 协调器会依据 cancel_event 把任务标为 cancelled
+            if tracker is not None:
+                await tracker.finish(
+                    site_id, "cancelled", error="已取消",
+                    progress_completed=1, progress_total=1,
+                )
             return {
                 "state": "partial",
                 "error": "已取消",
                 "progress_completed": 1,
                 "progress_total": 1,
             }
+        if tracker is not None:
+            await tracker.finish(
+                site_id, "done", progress_completed=1, progress_total=1
+            )
         return {"state": "done", "progress_completed": 1, "progress_total": 1}
 
     def fill_in_progress(self) -> bool:
@@ -465,6 +528,7 @@ class Crawler:
         site_id: int | None = None,
         cancel_event: asyncio.Event | None = None,
         progress: ProgressCallback | None = None,
+        job_id: str | None = None,
     ) -> dict:
         """detail.fill 维护任务的执行器入口（scheduler / maintenance API 共用）。
 
@@ -489,7 +553,11 @@ class Crawler:
         self._fill_task = asyncio.current_task()
         try:
             await self.fill_missing_videolist(
-                site_id, _begun=True, stop_event=cancel_event, progress=progress
+                site_id,
+                _begun=True,
+                stop_event=cancel_event,
+                progress=progress,
+                job_id=job_id,
             )
         finally:
             # fill_missing_videolist 所有正常出口都会复位；异常兜底再复位一次
@@ -532,6 +600,7 @@ class Crawler:
         _begun: bool = False,
         stop_event: asyncio.Event | None = None,
         progress: ProgressCallback | None = None,
+        job_id: str | None = None,
     ) -> dict:
         """按站点分组批量补全缺失的 videolist 详情。
 
@@ -590,6 +659,9 @@ class Crawler:
 
                 fill_status_tracker.set_sites([(s.id, s.name) for s in sites])
                 await fill_status_tracker.persist(self._db_factory)
+                tracker = TaskTracker(self._db_factory, job_id, "detail.fill") if job_id else None
+                if tracker is not None:
+                    await tracker.ensure_many(sites)
 
                 if not sites:
                     logger.info("fill_missing_videolist 无可用站点")
@@ -602,7 +674,44 @@ class Crawler:
 
                 async def _fill_one(site: Site) -> None:
                     async with semaphore:
-                        await self._fill_site(site, affected_all)
+                        if tracker is not None:
+                            await tracker.start(site.id, site_name=site.name)
+                        try:
+                            await self._fill_site(site, affected_all)
+                        except Exception as exc:
+                            if tracker is not None:
+                                await tracker.finish(
+                                    site.id, "failed", error=str(exc)
+                                )
+                            raise
+                        if tracker is not None:
+                            info = next(
+                                (
+                                    item
+                                    for item in fill_status_tracker.snapshot()["sites"]
+                                    if item["site_id"] == site.id
+                                ),
+                                None,
+                            )
+                            site_state = info["state"] if info else "failed"
+                            task_state = {
+                                "done": "done",
+                                "partial": "partial",
+                                "blocked": "partial",
+                                "failed": "failed",
+                            }.get(site_state, "failed")
+                            if _stop_requested(stop_event):
+                                task_state = "cancelled"
+                            await tracker.finish(
+                                site.id,
+                                task_state,
+                                error=(
+                                    "已取消"
+                                    if _stop_requested(stop_event)
+                                    else (info.get("error") if info else "补全失败")
+                                ),
+                                details=dict(info or {}),
+                            )
 
                 outcomes = await asyncio.gather(
                     *[_fill_one(s) for s in sites], return_exceptions=True
@@ -626,6 +735,8 @@ class Crawler:
                             error=str(outcome),
                         )
                 await fill_status_tracker.persist(self._db_factory)
+                if tracker is not None and _stop_requested(stop_event):
+                    await tracker.finish_pending("cancelled", "已取消")
 
                 if _stop_requested(stop_event):
                     # 合作式取消：站点级已按边界收尾，整体标 interrupted；

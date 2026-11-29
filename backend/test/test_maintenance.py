@@ -10,12 +10,14 @@ import json
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import select
 
 from app.api import maintenance as maintenance_api
 from app.db import get_db
 from app.models import (
     AppConfig,
     MaintenanceJob,
+    MaintenanceTask,
     Site,
     SiteHealthCounter,
     SiteProbeLog,
@@ -402,6 +404,17 @@ async def test_recover_interrupted(coordinator, db_session):
         MaintenanceJob(id="a" * 32, kind="crawl.full", trigger="manual", state="running")
     )
     db_session.add(
+        MaintenanceTask(
+            id="task-a",
+            job_id="a" * 32,
+            kind="crawl.full",
+            site_id=1,
+            site_name="站点一",
+            state="running",
+            created_at=_utcnow(),
+        )
+    )
+    db_session.add(
         MaintenanceJob(
             id="b" * 32, kind="detail.fill", trigger="scheduled",
             state="queued", cancel_requested=True,
@@ -426,6 +439,14 @@ async def test_recover_interrupted(coordinator, db_session):
     done_row = await _db_job("c" * 32)
     assert done_row["state"] == "done"
     assert done_row["finished_at"] == done_at.isoformat() + "Z"
+
+    task = (
+        await db_session.execute(
+            select(MaintenanceTask).where(MaintenanceTask.id == "task-a")
+        )
+    ).scalar_one()
+    assert task.state == "interrupted"
+    assert task.finished_at is not None
 
 
 # ------------------------------------------------------------------
@@ -531,7 +552,9 @@ async def test_api_start_crawl_full_with_fake_crawler(db_session, coordinator, m
     progress_calls = []
 
     class _FakeCrawler:
-        async def run_full_crawl(self, site_id=None, stop_event=None, progress=None):
+        async def run_full_crawl(
+            self, site_id=None, stop_event=None, progress=None, job_id=None
+        ):
             assert stop_event is not None
             if progress is not None:
                 progress_calls.append((site_id,))
@@ -672,7 +695,7 @@ async def test_overview_combines_sources(db_session, coordinator, monkeypatch):
         assert resp.status_code == 200
         data = resp.json()
 
-    assert set(data) == {"sites", "jobs", "schedules"}
+    assert set(data) == {"sites", "jobs", "schedules", "queue"}
     assert data["schedules"]["health_interval_seconds"] == 300
     assert len(data["sites"]) == 1
     s = data["sites"][0]
@@ -690,6 +713,42 @@ async def test_overview_combines_sources(db_session, coordinator, monkeypatch):
     assert s["next_check_at"] == "2026-01-03T00:30:00Z"
     assert s["last_check_status"] == "ok"
     assert s["active_job_ids"] == []
+
+
+async def test_api_lists_job_tasks(db_session, coordinator, monkeypatch):
+    db_session.add(
+        MaintenanceJob(
+            id="job-with-tasks",
+            kind="crawl.full",
+            trigger="manual",
+            state="done",
+            site_id=None,
+            progress_completed=1,
+            progress_total=1,
+            details={},
+            created_at=_utcnow(),
+        )
+    )
+    db_session.add(
+        MaintenanceTask(
+            id="task-1",
+            job_id="job-with-tasks",
+            kind="crawl.full",
+            site_id=3,
+            site_name="天涯资源",
+            state="done",
+            created_at=_utcnow(),
+        )
+    )
+    await db_session.commit()
+
+    async with _client_for(db_session, coordinator, monkeypatch) as client:
+        resp = await client.get("/api/maintenance/jobs/job-with-tasks/tasks")
+        assert resp.status_code == 200
+        data = resp.json()
+    assert len(data) == 1
+    assert data[0]["site_name"] == "天涯资源"
+    assert data[0]["state"] == "done"
 
 
 async def test_overview_empty_when_no_sites(db_session, coordinator, monkeypatch):

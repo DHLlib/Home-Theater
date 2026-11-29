@@ -123,11 +123,11 @@ def _stub_add_side_effects(monkeypatch, sites_api):
     async def noop_sync(site, db):
         return {}
 
-    async def noop_lifecycle(new_sites):
+    async def noop_bootstrap(new_sites):
         return None
 
     monkeypatch.setattr(sites_api, "_sync_site_remote_categories", noop_sync)
-    monkeypatch.setattr(sites_api, "_submit_lifecycle_crawl", noop_lifecycle)
+    monkeypatch.setattr(sites_api, "_submit_bootstrap", noop_bootstrap)
 
 
 async def test_batch_check_marks_existing_url_with_other_scheme(

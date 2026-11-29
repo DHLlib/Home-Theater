@@ -31,7 +31,7 @@ from app.constants import (
     MAINTENANCE_PROGRESS_FLUSH_SECONDS,
     MAINTENANCE_SHUTDOWN_TIMEOUT_SECONDS,
 )
-from app.models import MaintenanceJob, _utcnow
+from app.models import MaintenanceJob, MaintenanceTask, _utcnow
 from app.services.shared.notify_sender import Event, notify_sender
 
 logger = logging.getLogger(__name__)
@@ -423,6 +423,20 @@ class MaintenanceCoordinator:
             & MaintenanceJob.state.notin_(TERMINAL_STATES)
         )
         async with self._factory()() as db:
+            # 先把子任务按“当前仍是活动 Job”的条件收尾，再更新 Job；
+            # 反过来会让子查询读到已 interrupted 的 Job，漏掉仍 running 的 Task。
+            await db.execute(
+                update(MaintenanceTask)
+                .where(
+                    MaintenanceTask.job_id.in_(select(MaintenanceJob.id).where(stale)),
+                    MaintenanceTask.state.in_(("queued", "running")),
+                )
+                .values(
+                    state="interrupted",
+                    error="服务重启，任务中断",
+                    finished_at=_utcnow(),
+                )
+            )
             result = await db.execute(
                 update(MaintenanceJob)
                 .where(stale)
@@ -435,6 +449,8 @@ class MaintenanceCoordinator:
             if result.rowcount:
                 await db.commit()
                 logger.info("恢复 %d 个重启前未完成的维护任务为 interrupted", result.rowcount)
+            else:
+                await db.commit()
 
     async def shutdown(self) -> None:
         """关闭：为全部活动任务置 cancel_event，限时等待合作退出，

@@ -134,7 +134,9 @@ async def _master_loop() -> None:
         if crawler is None:
             return {"state": "skipped", "error": "刮削器尚未启动"}
         return await crawler.start(
-            stop_event=ctx.cancel_event, progress=ctx.progress
+            stop_event=ctx.cancel_event,
+            progress=ctx.progress,
+            job_id=ctx.job_id,
         )
 
     try:
@@ -506,6 +508,7 @@ async def _crawl_worker_loop() -> None:
                         _site_id,
                         stop_event=ctx.cancel_event,
                         progress=ctx.progress,
+                        job_id=ctx.job_id,
                     )
 
                 job = await maintenance_coordinator.submit(

@@ -4,6 +4,7 @@ import type {
   MaintenanceJob,
   MaintenanceKind,
   MaintenanceOverview,
+  MaintenanceTask,
 } from "../types";
 
 /** 统一运维任务：GET 快照是恢复依据，SSE maintenance_progress 只作失效信号 */
@@ -17,6 +18,9 @@ export const listMaintenanceJobs = (limit = 30, activeOnly = false) => {
 
 export const getMaintenanceJob = (jobId: string) =>
   get<MaintenanceJob>(`/api/maintenance/jobs/${jobId}`, 15000);
+
+export const listMaintenanceTasks = (jobId: string) =>
+  get<MaintenanceTask[]>(`/api/maintenance/jobs/${jobId}/tasks`, 15000);
 
 export const getMaintenanceOverview = () =>
   get<MaintenanceOverview>("/api/maintenance/overview", 15000);

@@ -6,6 +6,7 @@ import type {
   SiteMaintenanceStatus,
 } from "../../types";
 import { ChevronIcon } from "./icons";
+import TaskBreakdown from "./TaskBreakdown";
 import {
   formatFullTime,
   formatNumber,
@@ -83,6 +84,7 @@ function ActiveJob({
         </span>
       </div>
       {job.error && <div className="ops-task-active-error">{job.error}</div>}
+      <TaskBreakdown job={job} />
       {fill && fillSites.length > 0 && (
         <details className="ops-fill-detail">
           <summary>
@@ -212,8 +214,12 @@ export default function TaskRecords({
     sites.forEach((site) => map.set(site.site_id, site.site_name));
     return map;
   }, [sites]);
-  const siteName = (job: MaintenanceJob) =>
-    job.site_id != null ? nameById.get(job.site_id) ?? `站点${job.site_id}` : "全部站点";
+  const siteName = (job: MaintenanceJob) => {
+    if (job.kind === "site.bootstrap") return "新站批次";
+    return job.site_id != null
+      ? nameById.get(job.site_id) ?? `站点${job.site_id}`
+      : "全部站点";
+  };
 
   const [open, setOpen] = useState(active.length > 0);
   const [scheduledOpen, setScheduledOpen] = useState(false);

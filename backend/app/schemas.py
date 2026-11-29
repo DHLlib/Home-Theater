@@ -468,6 +468,22 @@ class MaintenanceJobOut(BaseModel):
     queue_position: int | None = None
 
 
+class MaintenanceTaskOut(BaseModel):
+    id: str
+    job_id: str
+    kind: str
+    site_id: int | None = None
+    site_name: str | None = None
+    state: str
+    progress_completed: int = 0
+    progress_total: int = 0
+    details: dict = Field(default_factory=dict)
+    error: str | None = None
+    created_at: str | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+
+
 class MaintenanceJobCreate(BaseModel):
     site_id: int | None = None
     dry_run: bool = False

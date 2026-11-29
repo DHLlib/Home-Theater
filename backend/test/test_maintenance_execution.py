@@ -23,6 +23,7 @@ from app.api import videos_admin, videos_cleanup
 from app.models import (
     AppConfig,
     MaintenanceJob,
+    MaintenanceTask,
     Site,
     SiteProbeLog,
     VideoCache,
@@ -205,7 +206,9 @@ async def test_run_full_crawl_single_site_done(db_session, fake_crawler_client):
     async def progress(completed, total, details):
         progress_calls.append((completed, total))
 
-    result = await crawler.run_full_crawl(site_id=1, progress=progress)
+    result = await crawler.run_full_crawl(
+        site_id=1, progress=progress, job_id="job-full-test"
+    )
 
     assert result["state"] == "done"
     assert result["progress_completed"] == 1
@@ -214,6 +217,13 @@ async def test_run_full_crawl_single_site_done(db_session, fake_crawler_client):
         {"site_id": 1, "site_name": "site-1", "ok": True}
     ]
     assert progress_calls == [(1, 1)]
+    task = (
+        await db_session.execute(
+            select(MaintenanceTask).where(MaintenanceTask.job_id == "job-full-test")
+        )
+    ).scalar_one()
+    assert task.state == "done"
+    assert task.site_id == 1
 
     rows = (
         await db_session.execute(select(VideoCache).where(VideoCache.site_id == 1))
@@ -249,7 +259,7 @@ async def test_run_bootstrap_does_not_require_global_lock(
     crawler._running = True
     assert await acquire_operation_lock("site_delete", timeout=1) is True
     try:
-        result = await crawler.run_bootstrap([1])
+        result = await crawler.run_bootstrap([1], job_id="job-bootstrap-test")
     finally:
         release_operation_lock("site_delete")
     assert result["state"] == "done"
@@ -257,6 +267,14 @@ async def test_run_bootstrap_does_not_require_global_lock(
     assert result["details"]["sites"] == [
         {"site_id": 1, "site_name": "site-1", "ok": True}
     ]
+    task = (
+        await db_session.execute(
+            select(MaintenanceTask).where(
+                MaintenanceTask.job_id == "job-bootstrap-test"
+            )
+        )
+    ).scalar_one()
+    assert task.state == "done"
 
 
 async def test_run_full_crawl_cancel_marks_site_not_ok(
@@ -302,7 +320,7 @@ async def test_run_incremental_done(db_session, fake_crawler_client):
 
     crawler = Crawler(async_session_factory)
     crawler._running = True
-    result = await crawler.run_incremental(1)
+    result = await crawler.run_incremental(1, job_id="job-inc-test")
     assert result["state"] == "done"
     row = (
         await db_session.execute(
@@ -312,6 +330,12 @@ async def test_run_incremental_done(db_session, fake_crawler_client):
         )
     ).scalar_one()
     assert row.title == "片1"
+    task = (
+        await db_session.execute(
+            select(MaintenanceTask).where(MaintenanceTask.job_id == "job-inc-test")
+        )
+    ).scalar_one()
+    assert task.state == "done"
 
 
 async def test_check_list_items_compares_last_vod_time(db_session):
@@ -351,7 +375,9 @@ async def test_run_fill_job_done_returns_details_and_progress(
     async def progress(completed, total, details):
         progress_calls.append((completed, total))
 
-    result = await crawler.run_fill_job(1, progress=progress)
+    result = await crawler.run_fill_job(
+        1, progress=progress, job_id="job-fill-test"
+    )
 
     assert result["state"] == "done"
     assert result["progress_completed"] == 1
@@ -360,6 +386,13 @@ async def test_run_fill_job_done_returns_details_and_progress(
     assert result["details"]["fill"]["state"] == "done"
     assert crawler._fill_active is False
     assert (1, 1) in progress_calls
+    task = (
+        await db_session.execute(
+            select(MaintenanceTask).where(MaintenanceTask.job_id == "job-fill-test")
+        )
+    ).scalar_one()
+    assert task.state == "done"
+    assert task.site_id == 1
 
 
 async def test_run_fill_job_global_lock_returns_waiting(

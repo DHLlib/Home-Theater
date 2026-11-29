@@ -21,9 +21,11 @@ from app.schemas import (
     MaintenanceJobOut,
     MaintenanceOverview,
     MaintenanceQueueSummary,
+    MaintenanceTaskOut,
     SiteMaintenanceStatus,
 )
 from app.services.operations.maintenance import JobContext, maintenance_coordinator
+from app.services.operations.tasks import list_tasks
 
 router = APIRouter(prefix="/maintenance", tags=["maintenance"])
 
@@ -99,7 +101,10 @@ def _build_handler(kind: str, body: MaintenanceJobCreate):
 
         async def _full(ctx: JobContext):
             return await crawler.run_full_crawl(
-                site_id=site_id, stop_event=ctx.cancel_event, progress=ctx.progress
+                site_id=site_id,
+                stop_event=ctx.cancel_event,
+                progress=ctx.progress,
+                job_id=ctx.job_id,
             )
 
         return _full
@@ -107,14 +112,20 @@ def _build_handler(kind: str, body: MaintenanceJobCreate):
 
         async def _incremental(ctx: JobContext):
             return await crawler.run_incremental(
-                site_id, stop_event=ctx.cancel_event, progress=ctx.progress
+                site_id,
+                stop_event=ctx.cancel_event,
+                progress=ctx.progress,
+                job_id=ctx.job_id,
             )
 
         return _incremental
 
     async def _fill(ctx: JobContext):
         return await crawler.run_fill_job(
-            site_id, cancel_event=ctx.cancel_event, progress=ctx.progress
+            site_id,
+            cancel_event=ctx.cancel_event,
+            progress=ctx.progress,
+            job_id=ctx.job_id,
         )
 
     return _fill
@@ -157,6 +168,14 @@ async def get_maintenance_job(job_id: str):
     others = [item for item in active if item["id"] != job_id]
     _enrich_jobs([job, *others])
     return job
+
+
+@router.get("/jobs/{job_id}/tasks", response_model=list[MaintenanceTaskOut])
+async def list_maintenance_tasks(job_id: str, db: AsyncSession = Depends(get_db)):
+    job = await maintenance_coordinator.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return await list_tasks(db, job_id)
 
 
 @router.post("/jobs/{job_id}/cancel", response_model=MaintenanceJobOut)
