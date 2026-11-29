@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import CategoryBar from "../components/CategoryBar";
 import HomeCategorySections from "../components/HomeCategorySections";
-import { listSystemCategories } from "../api/system-categories";
+import { useSystemCategoriesQuery } from "../hooks/useCategories";
 import VideoCard from "../components/VideoCard";
 import VirtualGrid from "../components/VirtualGrid";
 import MobileSearchBar from "../components/MobileSearchBar";
@@ -45,22 +45,8 @@ export default function Home() {
     refetch: refetchHomeSections,
   } = useHomeSections(isDefaultView);
   const homeSections = homeSectionsData?.sections ?? [];
-  const [categoriesTree, setCategoriesTree] = useState<
-    Awaited<ReturnType<typeof listSystemCategories>>
-  >([]);
-  useEffect(() => {
-    if (!isDefaultView) return;
-    let cancelled = false;
-    listSystemCategories()
-      .then((items) => {
-        if (!cancelled) setCategoriesTree(items);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [isDefaultView]);
-  const { data: crawlerStatus } = useCrawlerStatusQuery();
+  const { data: categoriesTree = [] } = useSystemCategoriesQuery(isDefaultView);
+  const { data: crawlerStatus } = useCrawlerStatusQuery(isDefaultView);
   const {
     data,
     isLoading,
@@ -83,8 +69,14 @@ export default function Home() {
 
   // 稳定的 renderItem 引用，避免每次渲染重建所有 VideoCard 使其 React.memo 失效
   const renderGridItem = useCallback(
-    (v: AggregatedVideo) => <VideoCard item={v} />,
-    []
+    (v: AggregatedVideo, options?: { priority?: boolean }) => (
+      <VideoCard
+        item={v}
+        isMobile={isMobile}
+        priority={options?.priority}
+      />
+    ),
+    [isMobile]
   );
 
   const handleViewAll = useCallback(
@@ -311,11 +303,14 @@ export default function Home() {
               </button>
             </div>
           )}
-          <div className="grid">
-            {videos.map((v) => (
-              <VideoCard key={videoKey(v)} item={v} />
-            ))}
-          </div>
+          <VirtualGrid
+            items={videos}
+            itemKey={videoKey}
+            renderItem={renderGridItem}
+            minItemWidth={mobileGridMinWidth}
+            gap={isMobile ? 12 : 24}
+            overscan={isMobile ? 2 : 3}
+          />
         </>
       )}
 
@@ -414,7 +409,7 @@ export default function Home() {
               renderItem={renderGridItem}
               minItemWidth={mobileGridMinWidth}
               gap={isMobile ? 12 : 24}
-              overscan={isMobile ? 2 : 3}
+              overscan={isMobile ? 2 : 0}
             />
           </section>
         </>

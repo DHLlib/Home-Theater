@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { listFavorites, removeFavorite } from "../../api/favorites";
 import ActionSheet from "../../components/ActionSheet";
 import ConfirmDialog from "../../components/ConfirmDialog";
+import { useFavorites } from "../../hooks/useFavorites";
+import { toastError } from "../../utils/toast";
 import { useLongPress } from "../../hooks/useLongPress";
 import PosterImage from "../../components/PosterImage";
 import PosterEmpty from "../../components/PosterEmpty";
@@ -71,19 +72,10 @@ function FavoriteCard({
 }
 
 export default function MobileFavorites() {
-  const [items, setItems] = useState<Favorite[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { favorites: items, isLoading: loading, removeFavorite } = useFavorites();
   const [removingId, setRemovingId] = useState<number | null>(null);
   const [menuId, setMenuId] = useState<number | null>(null);
   const [showDialog, setShowDialog] = useState(false);
-
-  useEffect(() => {
-    setLoading(true);
-    listFavorites()
-      .then(setItems)
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false));
-  }, []);
 
   const sortedItems = useMemo(() => {
     return items.toSorted((a, b) => {
@@ -110,10 +102,7 @@ export default function MobileFavorites() {
     if (removingId == null) return;
     setShowDialog(false);
     removeFavorite(removingId)
-      .then(() => {
-        setItems((prev) => prev.filter((x) => x.id !== removingId));
-      })
-      .catch(() => alert("删除失败"))
+      .catch(() => toastError("删除失败"))
       .finally(() => setRemovingId(null));
   };
 

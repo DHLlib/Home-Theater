@@ -1,4 +1,5 @@
 import {
+  keepPreviousData,
   useQuery,
   useInfiniteQuery,
   type InfiniteData,
@@ -46,11 +47,12 @@ export function useRecommendedVideosQuery() {
   });
 }
 
-export function useCrawlerStatusQuery() {
+export function useCrawlerStatusQuery(enabled = true) {
   return useQuery({
     queryKey: queryKeys.crawlerStatus,
     queryFn: getCrawlerStatus,
     refetchInterval: 10000,
+    enabled,
   });
 }
 
@@ -67,7 +69,7 @@ export function useVideosInfinite(
   const pagesKey = PAGES_STORAGE_PREFIX + JSON.stringify(filters);
   const query = useInfiniteQuery({
     queryKey: queryKeys.videosInfinite(filters),
-    queryFn: async ({ pageParam = 1 }) => {
+    queryFn: async ({ pageParam = 1, signal }) => {
       const categoryParam = filters.category
         ? { category: filters.category }
         : {};
@@ -79,13 +81,13 @@ export function useVideosInfinite(
             mode: "aggregated",
             ...categoryParam,
             ...sortParam,
-          })
+          }, signal)
         : await listVideos({
             pg: pageParam,
             mode: "aggregated",
             ...categoryParam,
             ...sortParam,
-          });
+          }, signal);
       return response.items;
     },
     getNextPageParam: (lastPage, allPages) => {
@@ -94,6 +96,9 @@ export function useVideosInfinite(
     },
     initialPageParam: 1,
     enabled,
+    // 切换分类/搜索时先保留上一页，避免整页闪白；30 秒内不重复拉。
+    placeholderData: keepPreviousData,
+    staleTime: 30 * 1000,
   });
 
   const fetchNextPage = query.fetchNextPage;

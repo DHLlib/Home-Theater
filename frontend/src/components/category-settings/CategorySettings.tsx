@@ -6,6 +6,7 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   attachCategoryLinks,
   detachCategoryLinks,
@@ -22,6 +23,7 @@ import {
   deleteSystemCategory,
   updateSystemCategory,
 } from "../../api/system-categories";
+import { invalidateCategoryQueries } from "../../hooks/useCategories";
 import { toastError, toastSuccess } from "../../utils/toast";
 import "./CategorySettings.css";
 
@@ -169,6 +171,11 @@ export default function CategorySettings() {
   const detailScrollRef = useRef<HTMLDivElement>(null);
   const didInitTree = useRef(false);
   const didInitSites = useRef(false);
+  const queryClient = useQueryClient();
+
+  const refreshCategoryViews = useCallback(() => {
+    invalidateCategoryQueries(queryClient);
+  }, [queryClient]);
 
   const scrollDetailTop = () => {
     detailScrollRef.current?.scrollTo({ top: 0 });
@@ -432,6 +439,7 @@ export default function CategorySettings() {
     try {
       await updateSystemCategory(bigRename.id, { name });
       setBigRename(null);
+      refreshCategoryViews();
       await load(true);
       toastSuccess(`已重命名大类为「${name}」`);
     } catch (err) {
@@ -469,6 +477,7 @@ export default function CategorySettings() {
       } else if (adding.kind === "big") {
         setExpanded((prev) => new Set(prev).add(created.id));
       }
+      refreshCategoryViews();
       await load(true);
       if (adding.kind === "child") setSelectedId(created.id);
       toastSuccess(
@@ -508,6 +517,7 @@ export default function CategorySettings() {
       await updateSystemCategory(selectedCategory.id, { name });
       setRenaming(false);
       setRenameError("");
+      refreshCategoryViews();
       setOverview((prev) =>
         prev
           ? { ...prev, categories: renameNode(prev.categories, selectedCategory.id, name) }
@@ -536,6 +546,7 @@ export default function CategorySettings() {
       const result = await deleteSystemCategory(deleteTarget.id);
       setDeleteTarget(null);
       scrollDetailTop();
+      refreshCategoryViews();
       toastSuccess(
         `已删除「${deleteSummary.title}」· ${result.links_removed} 个远程分类回到未挂载 · ${fmt(result.videos_reset)} 个视频变为未分类`
       );
@@ -598,9 +609,10 @@ export default function CategorySettings() {
   useEffect(() => {
     if (pendingJobs.length === 0 && hadPendingJobsRef.current) {
       hadPendingJobsRef.current = false;
+      refreshCategoryViews();
       void load(true);
     }
-  }, [pendingJobs, load]);
+  }, [pendingJobs, load, refreshCategoryViews]);
 
   const attachSelected = async () => {
     if (!selectedCategory || checkedRemotes.length === 0 || busy) return;
@@ -661,6 +673,7 @@ export default function CategorySettings() {
       ]);
       setAttachedChecked(new Set());
       toastSuccess(`已解除「${item.name}」· 重算 ${fmt(result.affected_videos)} 个视频`);
+      refreshCategoryViews();
       void load(true);
     } catch {
       // client 已统一 toast
@@ -693,6 +706,7 @@ export default function CategorySettings() {
         items.map((item) => ({ site_id: item.site_id, remote_id: item.remote_id }))
       );
       toastSuccess(`已解除 ${items.length} 个远程分类 · 重算 ${fmt(result.affected_videos)} 个视频`);
+      refreshCategoryViews();
       void load(true);
     } catch {
       // client 已统一 toast

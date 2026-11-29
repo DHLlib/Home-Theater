@@ -1,10 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback } from "react";
 import { motion } from "framer-motion";
 import { useLocation, useNavigate } from "react-router-dom";
-import { getFavoriteStatus, toggleFavorite } from "../api/favorites";
 import { toastError, toastSuccess } from "../utils/toast";
 import { displayYear } from "../utils/year";
-import { useIsMobile } from "../hooks/useViewport";
+import { useFavorites } from "../hooks/useFavorites";
 import PosterImage from "./PosterImage";
 import PosterEmpty from "./PosterEmpty";
 import { posterLayoutId } from "./DetailContent";
@@ -22,6 +21,10 @@ export interface VideoCardProps {
    * 会把其中一张卡留在 opacity:0，所以横条这类重复场景要关掉。
    */
   sharedLayout?: boolean;
+  /** 由列表父组件传入，避免每张卡各自订阅 matchMedia。 */
+  isMobile?: boolean;
+  /** 首屏第一排图片优先下载。 */
+  priority?: boolean;
 }
 
 function VideoCard({
@@ -29,25 +32,13 @@ function VideoCard({
   width,
   showOverlay = true,
   sharedLayout = true,
+  isMobile = false,
+  priority = false,
 }: VideoCardProps) {
   const navigate = useNavigate();
   const location = useLocation();
-  const isMobile = useIsMobile();
-  const [favorited, setFavorited] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    getFavoriteStatus(item.title, item.year)
-      .then((res) => {
-        if (!cancelled) setFavorited(res.favorited);
-      })
-      .catch(() => {
-        // 静默失败，保持未收藏状态
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [item.title, item.year]);
+  const { isFavorite, toggleFavorite } = useFavorites();
+  const favorited = isFavorite(item.title, item.year);
 
   // 打开详情弹窗：停在当前 pathname，仅加 detail=1 标记触发 DetailModalHost，
   // 完整 item（含 sources）走 navigation state，避免塞进 URL。
@@ -61,22 +52,24 @@ function VideoCard({
     );
   };
 
-  const handleFavorite = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    toggleFavorite({
-      title: item.title,
-      year: item.year,
-      poster_url: item.poster_url || undefined,
-      sources: item.sources,
-    })
-      .then((res) => {
-        setFavorited(res.favorited);
-        toastSuccess(res.favorited ? "已收藏" : "已取消收藏");
+  const handleFavorite = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      toggleFavorite({
+        title: item.title,
+        year: item.year,
+        poster_url: item.poster_url || undefined,
+        sources: item.sources,
       })
-      .catch(() => {
-        toastError("收藏操作失败");
-      });
-  };
+        .then((favoritedNow) => {
+          toastSuccess(favoritedNow ? "已收藏" : "已取消收藏");
+        })
+        .catch(() => {
+          toastError("收藏操作失败");
+        });
+    },
+    [item.title, item.year, item.poster_url, item.sources, toggleFavorite]
+  );
 
   const sourceCount = item.sources.length;
   const shownYear = displayYear(item.year);
@@ -109,7 +102,8 @@ function VideoCard({
             posterUrl={item.poster_url}
             posterUrls={item.poster_urls}
             alt={item.title}
-            loading="lazy"
+            loading={priority ? "eager" : "lazy"}
+            priority={priority}
             placeholder={<PosterEmpty />}
           />
         </motion.div>

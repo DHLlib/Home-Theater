@@ -13,9 +13,28 @@ export interface PosterImageProps {
   className?: string;
   style?: React.CSSProperties;
   loading?: "lazy" | "eager";
+  /** 首屏优先图片：使用 eager + fetchPriority=high；其余保持 lazy。 */
+  priority?: boolean;
   placeholder?: React.ReactNode;
   onLoaded?: (url: string) => void;
   onExhausted?: () => void;
+}
+
+const posterMemory = new Map<string, string | null>();
+const POSTER_MEMORY_LIMIT = 500;
+
+function posterMemoryKey(title: string, year?: number | null): string {
+  return `${title}::${year ?? "null"}`;
+}
+
+function rememberPoster(title: string, year: number | null | undefined, url: string | null) {
+  const key = posterMemoryKey(title, year);
+  posterMemory.delete(key);
+  posterMemory.set(key, url);
+  if (posterMemory.size > POSTER_MEMORY_LIMIT) {
+    const oldest = posterMemory.keys().next().value;
+    if (oldest !== undefined) posterMemory.delete(oldest);
+  }
 }
 
 export default function PosterImage({
@@ -27,20 +46,31 @@ export default function PosterImage({
   className,
   style,
   loading = "lazy",
+  priority = false,
   placeholder,
   onLoaded,
   onExhausted,
 }: PosterImageProps) {
-  const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
+  const [recordedUrl, setRecordedUrl] = useState<string | null>(() => {
+    return posterMemory.get(posterMemoryKey(title, year)) ?? null;
+  });
   const [currentIndex, setCurrentIndex] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const imgRef = useRef<HTMLImageElement>(null);
   const hasFiredRef = useRef(false);
 
   useEffect(() => {
+    const memoryKey = posterMemoryKey(title, year);
+    if (posterMemory.has(memoryKey)) {
+      setRecordedUrl(posterMemory.get(memoryKey) ?? null);
+      return;
+    }
     let cancelled = false;
     getCachedPosterSuccess(title, year).then((url) => {
-      if (!cancelled) setRecordedUrl(url);
+      if (!cancelled) {
+        rememberPoster(title, year, url);
+        setRecordedUrl(url);
+      }
     });
     return () => {
       cancelled = true;
@@ -70,6 +100,7 @@ export default function PosterImage({
     if (hasFiredRef.current) return;
     hasFiredRef.current = true;
     setLoaded(true);
+    rememberPoster(title, year, src);
     setCachedPosterSuccess(title, year, src);
     onLoaded?.(src);
   };
@@ -134,7 +165,8 @@ export default function PosterImage({
         ref={imgRef}
         src={src}
         alt={alt}
-        loading={loading}
+        loading={priority ? "eager" : loading}
+        {...(priority ? { fetchpriority: "high" } : {})}
         decoding="async"
         onLoad={handleLoad}
         onError={handleError}

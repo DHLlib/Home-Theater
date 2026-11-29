@@ -101,10 +101,13 @@ describe("useVideosInfinite enabled option", () => {
     );
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(listVideos).toHaveBeenCalledWith({
-      pg: 1,
-      mode: "aggregated",
-      category: "电影",
-    });
+    expect(listVideos).toHaveBeenCalledWith(
+      {
+        pg: 1,
+        mode: "aggregated",
+        category: "电影",
+      },
+      expect.anything()
+    );
   });
 });

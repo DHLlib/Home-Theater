@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { listSystemCategories } from "../api/system-categories";
-import { getCategoryStats, type CategoryStats } from "../api/category-stats";
-import type { SystemCategoryTreeItem } from "../types";
+import {
+  useCategoryStatsQuery,
+  useSystemCategoriesQuery,
+} from "../hooks/useCategories";
 
 /** 未分类伪分类：后端把 system_category 为空视为未分类 */
 export const UNCATEGORIZED = "未分类";
@@ -18,8 +19,8 @@ export default function CategoryBar({
   variant = "default",
 }: CategoryBarProps) {
   const isInline = variant === "inline";
-  const [systemTree, setSystemTree] = useState<SystemCategoryTreeItem[]>([]);
-  const [stats, setStats] = useState<CategoryStats | null>(null);
+  const { data: systemTree = [] } = useSystemCategoriesQuery();
+  const { data: stats = null } = useCategoryStatsQuery();
   const [menuOpen, setMenuOpen] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -32,23 +33,6 @@ export default function CategoryBar({
   });
   const searchRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    const load = () => {
-      listSystemCategories()
-        .then(setSystemTree)
-        .catch(() => {});
-      getCategoryStats()
-        .then(setStats)
-        .catch(() => {});
-    };
-    load();
-    const handleVisibility = () => {
-      if (document.visibilityState === "visible") load();
-    };
-    document.addEventListener("visibilitychange", handleVisibility);
-    return () => document.removeEventListener("visibilitychange", handleVisibility);
-  }, []);
 
   useEffect(() => {
     return () => {

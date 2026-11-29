@@ -24,6 +24,11 @@ vi.mock("../../hooks/useHomeSections", () => ({
   useHomeSections: mocks.useHomeSections,
 }));
 
+vi.mock("../../hooks/useCategories", () => ({
+  useSystemCategoriesQuery: () => ({ data: [] }),
+  useCategoryStatsQuery: () => ({ data: null }),
+}));
+
 vi.mock("../../hooks/useViewport", () => ({
   useIsMobile: mocks.useIsMobile,
 }));

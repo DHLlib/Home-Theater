@@ -6,6 +6,7 @@ import type { AggregatedVideo } from "../../types";
 
 interface MobileVideoCardProps {
   item: AggregatedVideo;
+  priority?: boolean;
 }
 
 function formatMeta(item: AggregatedVideo): string {
@@ -17,7 +18,7 @@ function formatMeta(item: AggregatedVideo): string {
   return parts.join(" · ") || " ";
 }
 
-export default function MobileVideoCard({ item }: MobileVideoCardProps) {
+export default function MobileVideoCard({ item, priority = false }: MobileVideoCardProps) {
   const navigate = useNavigate();
 
   return (
@@ -41,7 +42,8 @@ export default function MobileVideoCard({ item }: MobileVideoCardProps) {
           posterUrl={item.poster_url}
           posterUrls={item.poster_urls}
           alt={item.title}
-          loading="lazy"
+          loading={priority ? "eager" : "lazy"}
+          priority={priority}
           style={{ width: "100%", height: "100%", objectFit: "cover" }}
           placeholder={<PosterEmpty size={28} />}
         />

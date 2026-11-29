@@ -125,28 +125,6 @@ async function set<T>(storeName: string, key: string, value: T): Promise<void> {
   }
 }
 
-/* ===== 聚合列表缓存 ===== */
-
-export function cacheAggregatedKey(
-  params: {
-    category?: string | null;
-    viewMode?: string;
-    page?: number;
-    wd?: string;
-  }
-): string {
-  const { category, viewMode, page, wd } = params;
-  return [category ?? "", viewMode ?? "", page ?? 1, wd ?? ""].join(":");
-}
-
-export async function getCachedAggregated<T>(params: Parameters<typeof cacheAggregatedKey>[0]): Promise<T | null> {
-  return get<T>("aggregated", cacheAggregatedKey(params));
-}
-
-export async function setCachedAggregated<T>(params: Parameters<typeof cacheAggregatedKey>[0], value: T): Promise<void> {
-  return set<T>("aggregated", cacheAggregatedKey(params), value);
-}
-
 /* ===== 详情缓存 ===== */
 
 export function cacheDetailKey(title: string, year?: number | null): string {

@@ -4,7 +4,7 @@ import { useWindowVirtualizer } from "@tanstack/react-virtual";
 interface VirtualGridProps<T> {
   items: T[];
   itemKey: (item: T) => string;
-  renderItem: (item: T) => React.ReactNode;
+  renderItem: (item: T, options: { priority: boolean }) => React.ReactNode;
   minItemWidth: number;
   gap?: number;
   overscan?: number;
@@ -111,7 +111,9 @@ export default function VirtualGrid<T>({
               }}
             >
               {rowItems.map((item) => (
-                <div key={itemKey(item)}>{renderItem(item)}</div>
+                <div key={itemKey(item)}>
+                  {renderItem(item, { priority: virtualRow.index === 0 })}
+                </div>
               ))}
             </div>
           );

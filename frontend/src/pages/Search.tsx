@@ -1,14 +1,21 @@
-import { useState, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useVideosInfinite } from "../hooks/useVideos";
 import VideoCard from "../components/VideoCard";
+import VirtualGrid from "../components/VirtualGrid";
 import { useIsMobile } from "../hooks/useViewport";
+import type { AggregatedVideo } from "../types";
+
+function videoKey(item: AggregatedVideo): string {
+  return item.id != null ? `v-${item.id}` : `${item.title}-${item.year ?? "null"}`;
+}
 
 export default function Search() {
   const navigate = useNavigate();
   const isMobile = useIsMobile();
   const [wd, setWd] = useState("");
   const [submittedWd, setSubmittedWd] = useState("");
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   const {
     data,
@@ -17,7 +24,10 @@ export default function Search() {
     hasNextPage,
     fetchNextPage,
     error,
-  } = useVideosInfinite({ wd: submittedWd });
+  } = useVideosInfinite(
+    { wd: submittedWd },
+    { enabled: submittedWd.trim().length > 0 }
+  );
 
   const videos = useMemo(() => data?.pages.flat() ?? [], [data]);
 
@@ -28,6 +38,32 @@ export default function Search() {
   };
 
   const hasSearched = submittedWd.length > 0;
+
+  const renderItem = useCallback(
+    (item: AggregatedVideo, options: { priority: boolean }) => (
+      <VideoCard
+        item={item}
+        isMobile={isMobile}
+        priority={options.priority}
+      />
+    ),
+    [isMobile]
+  );
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el || !hasSearched || !hasNextPage || isLoading) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting && !isFetchingNextPage) {
+          void fetchNextPage();
+        }
+      },
+      { rootMargin: "300px" }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [fetchNextPage, hasNextPage, hasSearched, isFetchingNextPage, isLoading]);
 
   return (
     <div style={{ paddingBottom: isMobile ? 16 : 0 }}>
@@ -96,11 +132,16 @@ export default function Search() {
         </div>
       )}
 
-      <div className="grid">
-        {videos.map((v) => (
-          <VideoCard key={v.id != null ? `v-${v.id}` : `${v.title}-${v.year}`} item={v} />
-        ))}
-      </div>
+      <VirtualGrid
+        items={videos}
+        itemKey={videoKey}
+        renderItem={renderItem}
+        minItemWidth={isMobile ? 130 : 190}
+        gap={isMobile ? 12 : 24}
+        overscan={isMobile ? 1 : 0}
+      />
+
+      <div ref={sentinelRef} style={{ height: 1 }} />
 
       {hasSearched && hasNextPage && (
         <div style={{ textAlign: "center", padding: 20 }}>

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import MobileVideoCard from "../components/MobileVideoCard";
 import HomeCategorySections from "../../components/HomeCategorySections";
+import VirtualGrid from "../../components/VirtualGrid";
 import { SearchIcon } from "../../components/icons";
-import { listSystemCategories } from "../../api/system-categories";
+import { useSystemCategoriesQuery } from "../../hooks/useCategories";
 import { useHomeSections } from "../../hooks/useHomeSections";
 import {
   useCrawlerStatusQuery,
@@ -23,11 +23,8 @@ export default function MobileHome() {
   const sort = searchParams.get("sort") === "year" ? "year" : "updated";
 
   const { data: sites = [] } = useSitesQuery();
-  const { data: crawlerStatus } = useCrawlerStatusQuery();
-  const { data: categoriesTree = [] } = useQuery({
-    queryKey: ["systemCategories"],
-    queryFn: listSystemCategories,
-  });
+  const { data: crawlerStatus } = useCrawlerStatusQuery(!activeCategory);
+  const { data: categoriesTree = [] } = useSystemCategoriesQuery();
   const {
     data: homeSectionsData,
     isLoading: homeSectionsLoading,
@@ -235,7 +232,9 @@ export default function MobileHome() {
             isError={homeSectionsError}
             onRetry={() => refetchHomeSections()}
             onViewAll={setCategory}
-            renderItem={(item) => <MobileVideoCard item={item} />}
+            renderItem={(item, options) => (
+              <MobileVideoCard item={item} priority={options?.priority} />
+            )}
           />
         )
       ) : (
@@ -301,11 +300,16 @@ export default function MobileHome() {
             </div>
           )}
 
-          <div className="mobile-poster-grid">
-            {allSection.map((v) => (
-              <MobileVideoCard key={videoKey(v)} item={v} />
-            ))}
-          </div>
+          <VirtualGrid
+            items={allSection}
+            itemKey={videoKey}
+            renderItem={(item, options) => (
+              <MobileVideoCard item={item} priority={options.priority} />
+            )}
+            minItemWidth={130}
+            gap={12}
+            overscan={2}
+          />
         </section>
       )}
 

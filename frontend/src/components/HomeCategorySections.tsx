@@ -17,7 +17,12 @@ export interface HomeCategorySectionsProps {
   isError: boolean;
   onRetry: () => void;
   onViewAll: (category: string) => void;
-  renderItem: (item: AggregatedVideo) => ReactNode;
+  renderItem: (
+    item: AggregatedVideo,
+    options?: { priority?: boolean }
+  ) => ReactNode;
+  /** 首屏第一排优先加载；默认 4 张。 */
+  priorityCount?: number;
 }
 
 function itemKey(item: AggregatedVideo, index: number): string {
@@ -35,6 +40,7 @@ function HomeCategorySections({
   onRetry,
   onViewAll,
   renderItem,
+  priorityCount = 4,
 }: HomeCategorySectionsProps) {
   const instanceId = useId().replace(/:/g, "");
   const rootId = `${instanceId}-home-sections`;
@@ -258,7 +264,9 @@ function HomeCategorySections({
                     role="listitem"
                     key={itemKey(item, itemIndex)}
                   >
-                    {renderItem(item)}
+                    {renderItem(item, {
+                      priority: index === 0 && itemIndex < priorityCount,
+                    })}
                   </div>
                 ))}
               </div>

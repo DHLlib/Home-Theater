@@ -3,9 +3,9 @@ import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { getDownloadRoot } from "../api/settings";
 import { createDownloadBatch } from "../api/downloads";
-import { getFavoriteStatus, toggleFavorite } from "../api/favorites";
 import { getEpisodes } from "../api/play";
 import { useDetailQuery } from "../hooks/useVideos";
+import { useFavorites } from "../hooks/useFavorites";
 import {
   mergeSourceQuality,
   orderSourcesByQuality,
@@ -123,7 +123,8 @@ export default function DetailContent({
     Set<number>
   >(new Set());
   const [downloading, setDownloading] = useState(false);
-  const [isFavorited, setIsFavorited] = useState(false);
+  const { isFavorite, toggleFavorite } = useFavorites();
+  const isFavorited = isFavorite(item.title, item.year);
 
   // 打开详情时所有来源默认折叠，由用户手动展开
   const defaultExpanded = useMemo(() => new Set<string>(), []);
@@ -133,9 +134,7 @@ export default function DetailContent({
   // detail 加载完成后同步默认展开态
   useEffect(() => {
     setExpandedSources(defaultExpanded);
-  }, [defaultExpanded]);
-
-  const toggleSource = (key: string) => {
+  }, [defaultExpanded]);  const toggleSource = (key: string) => {
     setExpandedSources((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
@@ -143,16 +142,6 @@ export default function DetailContent({
       return next;
     });
   };
-
-  useEffect(() => {
-    let cancelled = false;
-    getFavoriteStatus(item.title, item.year).then((res) => {
-      if (!cancelled) setIsFavorited(res.favorited);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [item.title, item.year]);
 
   // 弹窗本身就是「选源 + 选集」的表面：主操作不再叠一层选源弹层，
   // 而是把视线带到下方来源区，并展开第一个可用来源的集数。
@@ -179,15 +168,14 @@ export default function DetailContent({
   };
 
   const handleFavorite = () => {
-    toggleFavorite({
+    void toggleFavorite({
       title: item.title,
       year: item.year,
       poster_url: item.poster_url || detail[0]?.poster_url || undefined,
       sources: item.sources,
     })
-      .then((res) => {
-        setIsFavorited(res.favorited);
-        toastSuccess(res.favorited ? "已收藏" : "已取消收藏");
+      .then((favoritedNow) => {
+        toastSuccess(favoritedNow ? "已收藏" : "已取消收藏");
       })
       .catch(() => {
         toastError("收藏操作失败");

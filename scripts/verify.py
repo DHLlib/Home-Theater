@@ -184,6 +184,7 @@ def main() -> int:
         if args.full:
             _run("后端 PostgreSQL 测试", [str(python), "-m", "pytest", "-q"], BACKEND, env)
             _run("前端生产构建", [npm, "run", "build"], FRONTEND, env)
+            _run("前端性能预算", [npm, "run", "perf:budget"], FRONTEND, env)
 
         print("\n质量门通过。", flush=True)
         return 0

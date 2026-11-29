@@ -152,7 +152,7 @@ describe("MobileHome", () => {
     expect(await screen.findByRole("button", { name: "剧情片" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "更新" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "年份" })).toBeInTheDocument();
-    expect(document.querySelector(".mobile-poster-grid")).toBeInTheDocument();
+    expect(screen.getByTestId("mobile-video-card")).toBeInTheDocument();
     expect(screen.queryByTestId("home-category-sections")).not.toBeInTheDocument();
     expect(mocks.useHomeSections).toHaveBeenLastCalledWith(false);
     expect(mocks.useVideosInfinite).toHaveBeenLastCalledWith(
