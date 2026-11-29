@@ -267,8 +267,8 @@ async def _ensure_pg_trgm_indexes() -> None:
             )
             # 2 字子串搜索：pg_trgm 从 2 字模式提取不出 trigram，于是索引「每字符
             # 重复两次」的标题（'白蛇' → '白白蛇蛇'），4 个字符即可命中 GIN。
-            # 实测 18 万行顺序扫描 276ms → 1ms；表达式必须与 videos.py 的
-            # _doubled_title_column() 完全一致。
+            # 实测 18 万行顺序扫描 276ms → 1ms；表达式必须与
+            # app/services/catalog/video_query.py 的 doubled_title_column() 完全一致。
             await conn.execute(
                 text(
                     "CREATE INDEX IF NOT EXISTS ix_aggregated_videos_title_doubled_trgm "
