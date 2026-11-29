@@ -1,0 +1,399 @@
+import asyncio
+import time
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import (
+    select,
+    tuple_,
+)
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import async_session_factory, get_db
+from sqlalchemy.dialects.postgresql import insert as insert_cls
+from app.models import (
+    _utcnow,
+    AggregatedVideoV3,
+    Site,
+    SystemCategory,
+    VideoCache,
+    VideoCategory,
+)
+from app.schemas import (
+    DetailRequest,
+    DetailResponse,
+    FailedSource,
+    SourceRef,
+)
+from app.services.catalog.aggregator import (
+    normalize_title,
+)
+from app.services.playback.parser import parse_episodes
+from app.services.sources.source_client import SourceClient
+
+from .common import (
+    _evict_video_cache_overflow,
+    _filter_sources_by_site_id,
+    _normalize_episode_suffixes,
+    logger,
+)
+
+router = APIRouter(prefix="/videos", tags=["videos"])
+
+
+_DETAIL_REFRESH_INFLIGHT: set[tuple[int, str]] = set()
+
+
+def _schedule_detail_refresh(site: Site, original_id: str) -> None:
+    """缓存过期不影响本次响应：先返回旧数据，后台再更新。"""
+    key = (site.id, original_id)
+    if key in _DETAIL_REFRESH_INFLIGHT:
+        return
+    _DETAIL_REFRESH_INFLIGHT.add(key)
+    asyncio.create_task(
+        _detail_refresh_bg(site.id, site.base_url, site.name, original_id, key)
+    )
+
+
+async def _detail_refresh_bg(
+    site_id: int, base_url: str, site_name: str, original_id: str, key: tuple[int, str]
+) -> None:
+    try:
+        async with SourceClient(
+            site_id=site_id, base_url=base_url, name=site_name
+        ) as client:
+            items = await client.videolist(ids=[original_id], op="detail_refresh")
+        if not items:
+            return
+        item = items[0]
+        play_raw = item.get("play_url_raw") or ""
+        if not play_raw:
+            return
+        async with async_session_factory() as db:
+            stmt = insert_cls(VideoCache).values(
+                site_id=site_id,
+                original_id=original_id,
+                title=item.get("title", ""),
+                year=item.get("year"),
+                poster_url=item.get("poster_url"),
+                intro=item.get("intro"),
+                area=item.get("area"),
+                actors=item.get("actors"),
+                director=item.get("director"),
+                play_url_raw=play_raw,
+                type_id=item.get("type_id"),
+                type_name=item.get("type_name") or item.get("type"),
+                source_updated_at=item.get("updated_at"),
+                cached_at=_utcnow(),
+                has_detail=True,
+            ).on_conflict_do_update(
+                index_elements=["site_id", "original_id"],
+                set_={
+                    "play_url_raw": play_raw,
+                    "cached_at": _utcnow(),
+                    "has_detail": True,
+                },
+            )
+            await db.execute(stmt)
+            await db.commit()
+        logger.info(
+            "detail_cache_refreshed site=%s original_id=%s", site_name, original_id
+        )
+    except Exception as exc:
+        logger.warning(
+            "detail_cache_refresh_failed site=%s original_id=%s error=%s",
+            site_name,
+            original_id,
+            exc,
+        )
+    finally:
+        _DETAIL_REFRESH_INFLIGHT.discard(key)
+
+@router.post("/detail")
+async def video_detail(
+    req: DetailRequest,
+    db: AsyncSession = Depends(get_db),
+    site_id: int | None = None,
+):
+    start = time.monotonic()
+
+    # 回退：sources 为空时按 title+year 查 VideoCache 补全
+    sources = req.sources
+    if not sources and req.title:
+        cache_q = select(VideoCache).where(VideoCache.title == req.title)
+        if req.year is not None:
+            cache_q = cache_q.where(VideoCache.year == req.year)
+        # AC-033: 如有 site_id 过滤需求，在查询层面过滤
+        if site_id is not None:
+            cache_q = cache_q.where(VideoCache.site_id == site_id)
+        cache_result = await db.execute(cache_q)
+        sources = [
+            SourceRef(site_id=r.site_id, original_id=r.original_id)
+            for r in cache_result.scalars().all()
+        ]
+
+    # AC-033: 对传入的 sources 也支持按 site_id 过滤
+    sources = _filter_sources_by_site_id(sources, site_id)
+
+    logger.info("api_video_detail title=%s year=%s sources=%d", req.title, req.year, len(sources))
+
+    result = await db.execute(
+        select(Site).where(Site.id.in_([s.site_id for s in sources]))
+    )
+    sites = {s.id: s for s in result.scalars().all()}
+
+    # 缓存过期时间：7 天
+    CACHE_TTL_DAYS = 7
+    expire_threshold = _utcnow() - timedelta(days=CACHE_TTL_DAYS)
+
+    # 一次性批量读缓存：AsyncSession 不能并发使用，fetch_one 里再查库会与
+    # gather 的其他任务竞争同一个 session（多源时表现为卡住/超时）。
+    cache_map: dict[tuple[int, str], VideoCache] = {}
+    if sources:
+        pairs = [(s.site_id, s.original_id) for s in sources]
+        cached_rows = await db.execute(
+            select(VideoCache).where(
+                tuple_(VideoCache.site_id, VideoCache.original_id).in_(pairs)
+            )
+        )
+        cache_map = {
+            (row.site_id, row.original_id): row
+            for row in cached_rows.scalars().all()
+        }
+
+    async def fetch_one(source_ref):
+        site = sites.get(source_ref.site_id)
+        if not site:
+            return None, None, FailedSource(
+                site_id=source_ref.site_id,
+                site_name=None,
+                error="site not found",
+            )
+
+        # 1. 查缓存（已在上面批量取好，这里不再碰数据库）
+        cached = cache_map.get((source_ref.site_id, source_ref.original_id))
+
+        # 有缓存就先返回：过期了也只做后台刷新，不让用户等网络
+        cache_valid = (
+            cached
+            and cached.play_url_raw
+            and cached.cached_at
+            and cached.cached_at > expire_threshold
+        )
+
+        if cached is not None and cached.play_url_raw:
+            if not cache_valid:
+                _schedule_detail_refresh(site, source_ref.original_id)
+            episodes = []
+            try:
+                parsed = parse_episodes(cached.play_url_raw)
+                episodes = [
+                    {"ep_name": e.ep_name, "url": e.url, "suffix": e.suffix, "index": e.index}
+                    for e in parsed
+                ]
+            except ValueError:
+                pass
+            return {
+                "site_id": cached.site_id,
+                "site_name": site.name,
+                "original_id": cached.original_id,
+                "title": cached.title,
+                "year": cached.year,
+                "poster_url": cached.poster_url,
+                "intro": cached.intro,
+                "area": cached.area,
+                "actors": cached.actors,
+                "director": cached.director,
+                "type_name": cached.type_name,
+                "episodes": episodes,
+            }, None, None
+
+        # 2. 完全没有缓存才实时请求：交互路径只给 4 秒、不重试，避免一次卡顿
+        #    被 3 次重试放大成 27 秒（用户看到的「加载源信息」很久）
+        async with SourceClient(
+            site_id=site.id,
+            base_url=site.base_url,
+            name=site.name,
+            timeout=4.0,
+            max_attempts=1,
+        ) as client:
+            try:
+                items = await client.videolist(ids=[source_ref.original_id], op="detail_resolve")
+                if not items:
+                    return None, None, FailedSource(
+                        site_id=site.id,
+                        site_name=site.name,
+                        error="empty detail response",
+                    )
+                item = items[0]
+                play_raw = item.get("play_url_raw", "")
+                episodes = []
+                if play_raw:
+                    try:
+                        episodes = parse_episodes(play_raw)
+                    except ValueError as exc:
+                        return None, None, FailedSource(
+                            site_id=site.id,
+                            site_name=site.name,
+                            error=f"parse error: {exc}",
+                        )
+
+                data = {
+                    "site_id": site.id,
+                    "site_name": site.name,
+                    "original_id": source_ref.original_id,
+                    "title": item.get("title", ""),
+                    "year": item.get("year"),
+                    "poster_url": item.get("poster_url"),
+                    "intro": item.get("intro"),
+                    "area": item.get("area"),
+                    "actors": item.get("actors"),
+                    "director": item.get("director"),
+                    "type_name": item.get("type_name") or item.get("type"),
+                    "episodes": [
+                        {"ep_name": e.ep_name, "url": e.url, "suffix": e.suffix, "index": e.index}
+                        for e in episodes
+                    ],
+                }
+                cache_entry = {
+                    "site_id": site.id,
+                    "original_id": source_ref.original_id,
+                    "title": item.get("title", ""),
+                    "year": item.get("year"),
+                    "poster_url": item.get("poster_url"),
+                    "intro": item.get("intro"),
+                    "area": item.get("area"),
+                    "actors": item.get("actors"),
+                    "director": item.get("director"),
+                    "play_url_raw": play_raw,
+                    "type_id": item.get("type_id"),
+                    "type_name": item.get("type_name") or item.get("type"),
+                    "source_updated_at": item.get("updated_at"),
+                    "cached_at": _utcnow(),
+                    "has_detail": True,
+                }
+                return data, cache_entry, None
+            except Exception as exc:
+                return None, None, FailedSource(
+                    site_id=site.id,
+                    site_name=site.name,
+                    error=str(exc),
+                )
+
+    requested = list(sources)
+    tasks = [asyncio.wait_for(fetch_one(s), timeout=6) for s in requested]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    sources = []
+    cache_entries = []
+    failed_sources = []
+    for ref, raw in zip(requested, results):
+        if isinstance(raw, Exception):
+            site = sites.get(ref.site_id)
+            failed_sources.append(
+                FailedSource(
+                    site_id=ref.site_id,
+                    site_name=site.name if site else None,
+                    error="timeout" if isinstance(raw, asyncio.TimeoutError) else str(raw),
+                ).model_dump()
+            )
+            continue
+        data, cache_entry, error = raw
+        if error:
+            failed_sources.append(error.model_dump())
+        if data:
+            sources.append(data)
+        if cache_entry:
+            cache_entries.append(cache_entry)
+
+    # 分享页解析（feifan/360zy → 真实 m3u8）要发网络请求：多个来源并发处理，
+    # 并设总预算，超时就先返回未解析的地址，避免详情弹窗超过前端 30 秒超时。
+    pending = [d for d in sources if d.get("episodes")]
+    if pending:
+        try:
+            normalized = await asyncio.wait_for(
+                asyncio.gather(
+                    *[_normalize_episode_suffixes(d["episodes"]) for d in pending]
+                ),
+                timeout=6,
+            )
+            for data, episodes in zip(pending, normalized):
+                data["episodes"] = episodes
+        except asyncio.TimeoutError:
+            logger.warning(
+                "detail_normalize_timeout title=%s sources=%d",
+                req.title,
+                len(pending),
+            )
+
+    # 统一写入缓存（upsert）
+    for entry in cache_entries:
+        stmt = insert_cls(VideoCache).values(**entry)
+        set_ = {
+            "title": entry["title"],
+            "year": entry["year"],
+            "poster_url": entry["poster_url"],
+            "intro": entry["intro"],
+            "area": entry["area"],
+            "actors": entry["actors"],
+            "director": entry["director"],
+            "play_url_raw": entry["play_url_raw"],
+            "cached_at": entry["cached_at"],
+            "has_detail": True,
+        }
+        # 避免 videolist 未返回分类信息时把已有值覆盖为 None
+        if entry.get("type_id") is not None:
+            set_["type_id"] = entry["type_id"]
+        if entry.get("type_name") is not None:
+            set_["type_name"] = entry["type_name"]
+        # 避免 videolist 未返回 updated_at 时把已有值覆盖为 None
+        if entry.get("source_updated_at"):
+            set_["source_updated_at"] = entry["source_updated_at"]
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["site_id", "original_id"],
+            set_=set_,
+        )
+        await db.execute(stmt)
+    if cache_entries:
+        await db.commit()
+        await _evict_video_cache_overflow(db)
+
+    if not sources and failed_sources:
+        raise HTTPException(status_code=502, detail="all sources failed")
+
+    elapsed = time.monotonic() - start
+    logger.info(
+        "api_video_detail_done title=%s sources=%d failed=%d cached=%d elapsed=%.2fs",
+        req.title, len(sources), len(failed_sources), len(cache_entries), elapsed,
+    )
+    # 视频级系统分类：详情页据此展示「系统把它归到哪一类」
+    system_category = None
+    if req.title:
+        cat_query = (
+            select(SystemCategory.name)
+            .select_from(AggregatedVideoV3)
+            .outerjoin(
+                VideoCategory, VideoCategory.video_id == AggregatedVideoV3.id
+            )
+            .outerjoin(
+                SystemCategory, SystemCategory.id == VideoCategory.category_id
+            )
+            .where(AggregatedVideoV3.norm_title == normalize_title(req.title))
+        )
+        if req.year is None:
+            cat_query = cat_query.where(AggregatedVideoV3.year.is_(None))
+        else:
+            cat_query = cat_query.where(AggregatedVideoV3.year == req.year)
+        system_category = (await db.execute(cat_query.limit(1))).scalar_one_or_none()
+
+    return DetailResponse(
+        title=req.title,
+        year=req.year,
+        sources=sources,
+        system_category=system_category,
+    )
+
+
+# ------------------------------------------------------------------
+# 刮削状态 API
+# ------------------------------------------------------------------

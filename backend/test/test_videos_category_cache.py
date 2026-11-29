@@ -8,8 +8,8 @@
 
 import pytest
 
-import app.api.videos as videos
-from app.api.videos import _query_aggregated_cache
+from app.api.videos import common as videos
+from app.api.videos.common import _query_aggregated_cache
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,

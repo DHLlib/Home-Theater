@@ -2,7 +2,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-import app.api.videos as videos_module
+from app.api.videos import common as videos_module
 from app.api.videos import router
 from app.db import get_db
 from app.models import (

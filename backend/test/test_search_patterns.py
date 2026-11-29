@@ -5,7 +5,7 @@
 - 2 字子串的「字符加倍」变换必须与索引表达式完全对齐
 """
 
-from app.api.videos import _doubled_keyword, _like_escaped
+from app.api.videos.common import _doubled_keyword, _like_escaped
 
 
 def test_like_escaped_metacharacters():
