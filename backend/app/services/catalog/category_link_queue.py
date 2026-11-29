@@ -15,11 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.constants import CATEGORY_QUEUE_POLL_SECONDS
 from app.models import CategoryLinkJob, _utcnow
-from app.services.category_links import (
+from app.services.catalog.category_links import (
     attach_affected_videos,
     attach_links,
     detach_links,
 )
+from app.services.catalog.cache_events import invalidate_category_caches
 
 logger = logging.getLogger(__name__)
 
@@ -107,9 +108,7 @@ async def process_next_job(db: AsyncSession) -> bool:
         job.finished_at = _utcnow()
         await db.commit()
         try:
-            from app.api.videos import invalidate_category_filter_cache
-
-            invalidate_category_filter_cache()
+            invalidate_category_caches()
         except Exception:  # noqa: BLE001 - 缓存失效失败不能回滚已完成任务
             logger.exception("分类任务完成后失效缓存失败 job=%s", job_id)
         logger.info(

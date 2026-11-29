@@ -13,9 +13,9 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-import app.services.scheduler as scheduler
+import app.services.operations.scheduler as scheduler
 from app.models import Site, SiteProbeLog
-from app.services.health import ProbeResult
+from app.services.sources.health import ProbeResult
 
 from conftest import async_session_factory
 

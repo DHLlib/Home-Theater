@@ -23,7 +23,11 @@ from app.models import (
     VideoCache,
 )
 from app.constants import SITE_DELETE_LOCK_POLL_SECONDS, SITE_DELETE_LOCK_WAIT_SECONDS
-from app.services.aggregator import (
+from app.services.catalog.cache_events import (
+    invalidate_category_caches,
+    invalidate_hidden_caches,
+)
+from app.services.catalog.aggregator import (
     acquire_operation_lock,
     is_operation_in_progress,
     release_operation_lock,
@@ -140,11 +144,6 @@ async def _has_related_data(site_id: int) -> bool:
 
 async def _delete_empty_site(site_id: int, site_name: str) -> None:
     """删除没有任何缓存数据的站点：不涉及聚合刷新，无需等待全局操作锁。"""
-    from app.api.videos import (
-        invalidate_category_filter_cache,
-        invalidate_hidden_video_cache,
-    )
-
     async with async_session_factory() as db:
         site = await db.get(Site, site_id)
         if site is None:
@@ -152,8 +151,8 @@ async def _delete_empty_site(site_id: int, site_name: str) -> None:
             return
         site.enabled = False
         await db.commit()
-        invalidate_hidden_video_cache()
-        invalidate_category_filter_cache()
+        invalidate_hidden_caches()
+        invalidate_category_caches()
         await _cleanup_favorites(db, site_id)
         site = await db.get(Site, site_id)
         if site is not None:
@@ -230,13 +229,8 @@ async def _delete_site(site_id: int, site_name: str) -> None:
                 return
             site.enabled = False
             await db.commit()
-            from app.api.videos import (
-                invalidate_category_filter_cache,
-                invalidate_hidden_video_cache,
-            )
-
-            invalidate_hidden_video_cache()
-            invalidate_category_filter_cache()
+            invalidate_hidden_caches()
+            invalidate_category_caches()
             await _send_progress(site_id, "running", 2, "已禁用站点，停止刮削")
 
             # 1. 删除探测日志

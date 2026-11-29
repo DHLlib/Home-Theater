@@ -22,7 +22,7 @@ from app.schemas import (
     MaintenanceOverview,
     SiteMaintenanceStatus,
 )
-from app.services.maintenance import JobContext, maintenance_coordinator
+from app.services.operations.maintenance import JobContext, maintenance_coordinator
 
 router = APIRouter(prefix="/maintenance", tags=["maintenance"])
 
@@ -70,7 +70,7 @@ def _build_handler(kind: str, body: MaintenanceJobCreate):
 
         return _cleanup
 
-    from app.services import scheduler
+    from app.services.operations import scheduler
 
     crawler = scheduler.crawler
     if crawler is None:
@@ -199,7 +199,7 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
     }
 
     # 调度快照由 scheduler 提供（另一模块负责实现，未就绪时给最小兜底）
-    from app.services import scheduler
+    from app.services.operations import scheduler
 
     snapshot_fn = getattr(scheduler, "get_schedule_snapshot", None)
     if callable(snapshot_fn):

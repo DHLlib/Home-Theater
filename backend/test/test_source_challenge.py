@@ -7,7 +7,7 @@
 import httpx
 import pytest
 
-from app.services.source_client import (
+from app.services.sources.source_client import (
     SourceChallengeError,
     SourceClient,
     SourceHttpError,

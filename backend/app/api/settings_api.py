@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import AppConfig
-from app.services import downloader
+from app.services.downloads import downloader
 from app.services.settings import feature_settings
 from app.services.downloads.ad_filter import is_ad_filter_enabled, set_ad_filter_enabled
 from app.services.playback.playback_enhancement import ENHANCEMENT_ALGORITHM, enhancement_available

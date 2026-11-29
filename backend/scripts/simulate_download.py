@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.db import async_session_factory
 from app.models import Base, DownloadTask, Site
-from app.services import downloader
+from app.services.downloads import downloader
 
 _PORT = 18081
 _SERVER: HTTPServer | None = None

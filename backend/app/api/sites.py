@@ -12,7 +12,7 @@ from app.models import Site, SiteProbeLog, SiteCategoryMapping, _utcnow
 import asyncio
 import json
 
-import app.services.scheduler as scheduler_module
+import app.services.operations.scheduler as scheduler_module
 
 from app.constants import BATCH_PROBE_LIMIT, BATCH_PROBE_CONCURRENCY, BATCH_PROBE_TIMEOUT
 from app.schemas import (
@@ -21,9 +21,9 @@ from app.schemas import (
     SiteExportOut, SiteExportSite, SiteExportMapping,
     SiteImportIn, SiteImportResult,
 )
-from app.services.health import probe as health_probe
+from app.services.sources.health import probe as health_probe
 from app.services.sites.site_urls import site_name_key, site_url_key
-from app.services.category_links import refresh_site_remote_categories
+from app.services.catalog.category_links import refresh_site_remote_categories
 
 router = APIRouter(prefix="/sites", tags=["sites"])
 logger = logging.getLogger(__name__)
@@ -216,7 +216,7 @@ async def update_site(site_id: int, patch: SitePatch, db: AsyncSession = Depends
 
 @router.delete("/{site_id}")
 async def delete_site(site_id: int, db: AsyncSession = Depends(get_db)):
-    from app.services.site_deleter import delete_site_background
+    from app.services.sites.site_deleter import delete_site_background
 
     db_site = await db.get(Site, site_id)
     if not db_site:
@@ -419,7 +419,7 @@ async def batch_probe(
     # 记录一次站点嗅探历史（统一维护任务 site.discover，短任务 run 等待落库）；
     # 记录失败不影响已经完成的探测与添加
     try:
-        from app.services.maintenance import maintenance_coordinator
+        from app.services.operations.maintenance import maintenance_coordinator
 
         results_payload = [r.model_dump() for r in final]
 
@@ -451,7 +451,7 @@ async def _submit_lifecycle_crawl(new_sites: list[Site]) -> None:
             await crawler.trigger_full_crawl(new_sites[0].id)
             return
 
-        from app.services.maintenance import maintenance_coordinator
+        from app.services.operations.maintenance import maintenance_coordinator
 
         new_ids = [s.id for s in new_sites]
 

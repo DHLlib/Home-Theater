@@ -15,7 +15,7 @@ from app.api import sites as sites_api
 from app.db import get_db
 from app.models import Site
 from app.schemas import ProbeSitesBatchRequest
-from app.services.health import ProbeResult
+from app.services.sources.health import ProbeResult
 
 
 async def _make_site(db, site_id: int, name: str | None = None) -> Site:

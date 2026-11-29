@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from app.services.source_client import (
+from app.services.sources.source_client import (
     _resolve_year,
     _safe_year,
     _year_from_title,

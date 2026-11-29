@@ -14,13 +14,39 @@ SERVICES = Path(__file__).resolve().parents[1] / "app" / "services"
 
 # key = 当前包；value = 禁止依赖的 services 子包
 FORBIDDEN = {
-    "shared": {"playback", "downloads", "ingest", "operations", "settings", "sites"},
-    "playback": {"downloads", "ingest", "operations", "settings", "sites"},
-    "downloads": {"ingest", "operations", "settings", "sites"},
-    "ingest": {"operations", "settings", "sites"},
-    "sites": {"playback", "downloads", "ingest", "operations", "settings"},
-    "operations": {"settings"},
-    "settings": {"ingest", "operations", "sites"},
+    "shared": {
+        "sources",
+        "catalog",
+        "playback",
+        "downloads",
+        "ingest",
+        "sites",
+        "operations",
+        "settings",
+    },
+    "sources": {
+        "catalog",
+        "playback",
+        "downloads",
+        "ingest",
+        "sites",
+        "operations",
+        "settings",
+    },
+    "playback": {
+        "catalog",
+        "downloads",
+        "ingest",
+        "sites",
+        "operations",
+        "settings",
+    },
+    "downloads": {"catalog", "ingest", "sites", "operations", "settings"},
+    "catalog": {"downloads", "ingest", "sites", "operations", "settings"},
+    "ingest": {"downloads", "sites", "settings"},
+    "sites": {"downloads", "ingest", "operations", "settings", "playback"},
+    "operations": {"catalog", "downloads", "sites", "settings"},
+    "settings": {"sources", "catalog", "downloads", "ingest", "sites", "operations"},
 }
 
 
@@ -52,6 +78,15 @@ def test_domain_does_not_import_forbidden_package(package: str) -> None:
     imports = _service_imports(package)
     forbidden = sorted(imports & FORBIDDEN[package])
     assert not forbidden, f"{package} 不得依赖 {forbidden}"
+
+
+def test_service_root_has_no_flat_modules() -> None:
+    flat = [
+        path.name
+        for path in SERVICES.glob("*.py")
+        if path.name != "__init__.py"
+    ]
+    assert not flat, f"services 根目录仍有未迁移模块：{flat}"
 
 
 def test_domains_do_not_import_api() -> None:

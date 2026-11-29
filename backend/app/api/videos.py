@@ -63,7 +63,7 @@ from app.schemas import (
     SiteStat,
     SourceRef,
 )
-from app.services.aggregator import (
+from app.services.catalog.aggregator import (
     _aggregate_records,
     acquire_operation_lock,
     is_operation_in_progress,
@@ -71,12 +71,16 @@ from app.services.aggregator import (
     refresh_aggregated_view,
     release_operation_lock,
 )
-from app.services.playback import playback_guard
+from app.services.catalog.cache_events import (
+    register_category_cache_invalidator,
+    register_hidden_cache_invalidator,
+)
 from app.services.ingest.fill_status import fill_status_tracker
+from app.services.playback import playback_guard
 from app.services.playback.parser import Episode as EpisodeDataclass, parse_episodes
 from app.services.playback.resolver import resolve_share_page
-import app.services.scheduler as scheduler_module
-from app.services.source_client import SourceClient
+import app.services.operations.scheduler as scheduler_module
+from app.services.sources.source_client import SourceClient
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 logger = logging.getLogger(__name__)
@@ -180,6 +184,11 @@ def invalidate_category_filter_cache() -> None:
     _category_filter_cache = None
     _category_filter_cache_ts = 0.0
     invalidate_category_stats_cache()
+
+
+# 服务层通过事件触发缓存失效，避免 services 反向 import API。
+register_category_cache_invalidator(invalidate_category_filter_cache)
+register_hidden_cache_invalidator(invalidate_hidden_video_cache)
 
 
 
@@ -1631,7 +1640,7 @@ async def trigger_full():
     """手动触发所有站点的全量刮削（统一维护任务，返回真实 job_id）。"""
     if scheduler_module.crawler is None:
         raise crawler_not_running()
-    from app.services.maintenance import maintenance_coordinator
+    from app.services.operations.maintenance import maintenance_coordinator
 
     crawler = scheduler_module.crawler
 
@@ -1659,7 +1668,7 @@ async def trigger_incremental(site_id: int):
     """手动触发指定站点的增量更新（统一维护任务，返回真实 job_id）。"""
     if scheduler_module.crawler is None:
         raise crawler_not_running()
-    from app.services.maintenance import maintenance_coordinator
+    from app.services.operations.maintenance import maintenance_coordinator
 
     crawler = scheduler_module.crawler
 
@@ -1699,7 +1708,7 @@ async def fill_videolist(
     """
     if scheduler_module.crawler is None:
         raise crawler_not_running()
-    from app.services.maintenance import maintenance_coordinator
+    from app.services.operations.maintenance import maintenance_coordinator
 
     site_id = req.site_id
     crawler = scheduler_module.crawler
@@ -1751,7 +1760,7 @@ async def fill_videolist_status() -> FillStatus:
     await fill_status_tracker.ensure_loaded(async_session_factory)
     status = FillStatus(**fill_status_tracker.snapshot())
     if status.state != "running":
-        from app.services.maintenance import maintenance_coordinator
+        from app.services.operations.maintenance import maintenance_coordinator
 
         active = maintenance_coordinator.find_active("detail.fill")
         if active is not None:
@@ -1967,7 +1976,7 @@ async def cleanup_expired(
     """
     if speed not in CLEANUP_SPEEDS:
         speed = "eco"
-    from app.services.maintenance import maintenance_coordinator
+    from app.services.operations.maintenance import maintenance_coordinator
 
     # 预检：内存状态或协调器里已有活动任务时直接诚实返回
     if (
@@ -2004,7 +2013,7 @@ async def cleanup_expired_status():
 @router.post("/cleanup-expired/cancel")
 async def cleanup_expired_cancel():
     """取消清理任务：桥接 cancel_requested，并通知协调器置 cancel_event。"""
-    from app.services.maintenance import maintenance_coordinator
+    from app.services.operations.maintenance import maintenance_coordinator
 
     active = maintenance_coordinator.find_active("cache.cleanup")
     if active is None and not _CLEANUP_STATE["running"]:

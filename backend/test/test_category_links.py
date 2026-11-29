@@ -11,7 +11,7 @@ from app.api.system_categories import (
 )
 from app.db import get_db
 from app.models import CategoryLinkJob
-from app.services.category_link_queue import enqueue_job, process_next_job
+from app.services.catalog.category_link_queue import enqueue_job, process_next_job
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
@@ -23,7 +23,7 @@ from app.models import (
     _utcnow,
 )
 from app.schemas import SystemCategoryUpdate
-from app.services import category_links
+from app.services.catalog import category_links
 
 
 async def _site(db, site_id=1, enabled=True):
@@ -294,7 +294,7 @@ async def test_refresh_snapshot_uses_ac_list(db_session, monkeypatch):
             }
 
     monkeypatch.setattr(
-        "app.services.source_client.SourceClient", FakeClient
+        "app.services.sources.source_client.SourceClient", FakeClient
     )
     stats = await category_links.refresh_site_remote_categories(db_session, site)
     assert stats["total"] == 2

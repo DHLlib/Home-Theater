@@ -36,7 +36,7 @@ from app.schemas import Episode, PlaybackEventBatch
 from app.services.playback import playback_enhancement, playback_guard
 from app.services.settings import feature_settings
 from app.services.downloads.ad_filter import is_ad_filter_enabled
-from app.services.aggregator import normalize_title
+from app.services.catalog.aggregator import normalize_title
 from app.services.playback.m3u8_sanitizer import sanitize_m3u8
 from app.services.playback.media_analysis import analyze_candidates
 from app.services.playback.media_metadata import (
@@ -47,7 +47,7 @@ from app.services.playback.media_metadata import (
 )
 from app.services.playback.parser import is_hls_suffix, parse_episodes
 from app.services.playback.resolver import resolve_share_page
-from app.services.source_client import SourceClient, _safe_year
+from app.services.sources.source_client import SourceClient, _safe_year
 from app.services.playback.source_quality import (
     is_recommendable,
     load_source_quality,

@@ -16,7 +16,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.db import async_session_factory, engine  # noqa: E402
-from app.services.aggregator import audit_aggregation_integrity  # noqa: E402
+from app.services.catalog.aggregator import audit_aggregation_integrity  # noqa: E402
 
 _LABELS = {
     "duplicate_keys": "重复聚合键",

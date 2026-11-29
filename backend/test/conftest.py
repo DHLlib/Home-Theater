@@ -31,7 +31,7 @@ async def _prepare_database():
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
         await conn.run_sync(Base.metadata.create_all)
-    from app.services.video_category_projection import ensure_projection_trigger
+    from app.services.catalog.video_category_projection import ensure_projection_trigger
 
     async with async_session_factory() as db:
         await ensure_projection_trigger(db)
@@ -45,8 +45,9 @@ async def _prepare_database():
 def _isolate_maintenance_dependencies(monkeypatch):
     """维护任务及其测试只能使用测试库，事件不发送到开发环境。"""
     from app.api import sites, videos
-    from app.services import scheduler, site_deleter
-    from app.services.maintenance import maintenance_coordinator
+    from app.services.operations import scheduler
+    from app.services.sites import site_deleter
+    from app.services.operations.maintenance import maintenance_coordinator
     from app.services.shared.notify_sender import notify_sender
 
     for module in (sites, videos, scheduler, site_deleter):

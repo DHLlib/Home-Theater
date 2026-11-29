@@ -45,7 +45,7 @@ from app.constants import (
 )
 from app.models import AggregatedVideoV3, AppConfig, Site, SiteRemoteCategory, VideoCache
 from app.services.playback import playback_guard
-from app.services.aggregator import (
+from app.services.catalog.aggregator import (
     acquire_operation_lock,
     is_operation_in_progress,
     normalize_title,
@@ -53,7 +53,7 @@ from app.services.aggregator import (
     release_operation_lock,
 )
 from app.services.ingest.fill_status import fill_status_tracker
-from app.services.source_client import (
+from app.services.sources.source_client import (
     SourceChallengeError,
     SourceClient,
     SourceHttpError,
@@ -201,7 +201,7 @@ class Crawler:
             logger.info("站点 %d 正在刮削中，跳过重复触发", site_id)
             return
 
-        from app.services.maintenance import maintenance_coordinator
+        from app.services.operations.maintenance import maintenance_coordinator
 
         async def _handler(ctx):
             return await self.run_full_crawl(

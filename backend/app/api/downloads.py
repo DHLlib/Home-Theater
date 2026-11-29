@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.models import AppConfig, DownloadTask, Site
 from app.schemas import DownloadBatchCreate, DownloadBatchResult, DownloadTaskCreate
-from app.services.downloader import pause as dl_pause, request_stop, resume as dl_resume
+from app.services.downloads.downloader import pause as dl_pause, request_stop, resume as dl_resume
 from app.services.shared.notify_sender import Event, notify_sender
 from app.services.playback.parser import is_hls_suffix
 

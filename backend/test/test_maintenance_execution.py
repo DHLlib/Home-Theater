@@ -17,7 +17,7 @@ import json
 import pytest
 from sqlalchemy import select
 
-import app.services.maintenance as maintenance_module
+import app.services.operations.maintenance as maintenance_module
 from app.api import sites as sites_api
 from app.api import videos as videos_api
 from app.models import (
@@ -29,11 +29,11 @@ from app.models import (
     _utcnow,
 )
 from app.schemas import BatchProbeItem, FillVideolistRequest, ProbeSitesBatchRequest
-from app.services.aggregator import acquire_operation_lock, release_operation_lock
-from app.services.crawler import Crawler
+from app.services.catalog.aggregator import acquire_operation_lock, release_operation_lock
+from app.services.ingest.crawler import Crawler
 from app.services.ingest.fill_status import fill_status_tracker
-from app.services.health import ProbeResult
-from app.services.maintenance import MaintenanceCoordinator
+from app.services.sources.health import ProbeResult
+from app.services.operations.maintenance import MaintenanceCoordinator
 
 from conftest import async_session_factory
 
@@ -132,7 +132,7 @@ class _FakeCrawlerClient:
 def fake_crawler_client(monkeypatch):
     _FakeCrawlerClient.list_items = {}
     _FakeCrawlerClient.list_gate = None
-    monkeypatch.setattr("app.services.crawler.SourceClient", _FakeCrawlerClient)
+    monkeypatch.setattr("app.services.ingest.crawler.SourceClient", _FakeCrawlerClient)
     return _FakeCrawlerClient
 
 
@@ -227,7 +227,7 @@ async def test_run_full_crawl_lock_held_returns_skipped(
 ):
     await _make_site(db_session, 1)
     monkeypatch.setattr(
-        "app.services.crawler.FULL_CRAWL_LOCK_TIMEOUT", 0.1
+        "app.services.ingest.crawler.FULL_CRAWL_LOCK_TIMEOUT", 0.1
     )
     assert await acquire_operation_lock("site_delete", timeout=1) is True
     try:

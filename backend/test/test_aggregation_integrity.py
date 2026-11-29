@@ -1,7 +1,7 @@
 """聚合中间表只读完整性审计。"""
 
 from app.models import AggregatedSource, AggregatedVideoV3, Site
-from app.services.aggregator import audit_aggregation_integrity
+from app.services.catalog.aggregator import audit_aggregation_integrity
 
 
 async def _video(title: str, norm_title: str, source_count: int) -> AggregatedVideoV3:

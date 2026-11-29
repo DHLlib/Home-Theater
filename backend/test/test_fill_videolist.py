@@ -7,10 +7,10 @@ from sqlalchemy import select
 
 from app.models import AppConfig, Site, VideoCache, _utcnow
 from app.schemas import FillStatus, FillVideolistRequest
-from app.services.aggregator import acquire_operation_lock, release_operation_lock
-from app.services.crawler import Crawler
+from app.services.catalog.aggregator import acquire_operation_lock, release_operation_lock
+from app.services.ingest.crawler import Crawler
 from app.services.ingest.fill_status import FillStatusTracker, fill_status_tracker
-from app.services.source_client import SourceChallengeError, SourceHttpError
+from app.services.sources.source_client import SourceChallengeError, SourceHttpError
 
 from conftest import async_session_factory
 
@@ -93,7 +93,7 @@ class _FakeClient:
 def fake_client(monkeypatch):
     _FakeClient.handlers = {}
     _FakeClient.calls = []
-    monkeypatch.setattr("app.services.crawler.SourceClient", _FakeClient)
+    monkeypatch.setattr("app.services.ingest.crawler.SourceClient", _FakeClient)
     return _FakeClient
 
 
@@ -259,7 +259,7 @@ async def test_fill_other_sites_continue_after_403(db_session, fake_client):
 def fast_challenge_retry(monkeypatch):
     """把 10/30/60 秒的等待梯度压成 0，测试不真的等 100 秒。"""
     monkeypatch.setattr(
-        "app.services.crawler.WAF_CHALLENGE_BACKOFF_SECONDS", (0.0, 0.0, 0.0)
+        "app.services.ingest.crawler.WAF_CHALLENGE_BACKOFF_SECONDS", (0.0, 0.0, 0.0)
     )
     return monkeypatch
 
@@ -502,8 +502,8 @@ async def test_api_post_returns_started_and_status(db_session, fake_client, monk
 
     crawler = Crawler(async_session_factory)
     monkeypatch.setattr(videos_api.scheduler_module, "crawler", crawler)
-    from app.services.maintenance import MaintenanceCoordinator
-    import app.services.maintenance as maintenance_module
+    from app.services.operations.maintenance import MaintenanceCoordinator
+    import app.services.operations.maintenance as maintenance_module
 
     coordinator = MaintenanceCoordinator(async_session_factory)
     monkeypatch.setattr(maintenance_module, "maintenance_coordinator", coordinator)
@@ -598,7 +598,7 @@ async def test_fill_stays_active_until_refresh_done(
         return True
 
     monkeypatch.setattr(
-        "app.services.crawler.refresh_aggregated_view", gated_refresh
+        "app.services.ingest.crawler.refresh_aggregated_view", gated_refresh
     )
 
     crawler = Crawler(async_session_factory)
@@ -637,11 +637,11 @@ async def test_refresh_skipped_backfills_pending_titles(
         return False
 
     monkeypatch.setattr(
-        "app.services.crawler.refresh_aggregated_view", skipped_refresh
+        "app.services.ingest.crawler.refresh_aggregated_view", skipped_refresh
     )
 
     crawler = Crawler(async_session_factory)
-    with caplog.at_level("WARNING", logger="app.services.crawler"):
+    with caplog.at_level("WARNING", logger="app.services.ingest.crawler"):
         result = await crawler.fill_missing_videolist()
 
     assert result["state"] == "done"

@@ -6,8 +6,8 @@
 import pytest
 
 from app.models import Site
-from app.services.crawler import Crawler
-from app.services.source_client import SourceChallengeError
+from app.services.ingest.crawler import Crawler
+from app.services.sources.source_client import SourceChallengeError
 
 from conftest import async_session_factory
 
@@ -26,7 +26,7 @@ class _FakeListClient:
 
 def _no_wait(monkeypatch):
     monkeypatch.setattr(
-        "app.services.crawler.WAF_CHALLENGE_BACKOFF_SECONDS", (0.0, 0.0, 0.0)
+        "app.services.ingest.crawler.WAF_CHALLENGE_BACKOFF_SECONDS", (0.0, 0.0, 0.0)
     )
 
 

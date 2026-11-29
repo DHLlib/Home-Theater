@@ -15,15 +15,15 @@ from app.config import settings
 from app.db import async_session_factory, engine, init_db
 from app.errors import ApiError, api_error_handler, generic_exception_handler, http_exception_handler
 from app.logging_config import setup_logging
-from app.services.downloader import download_coordinator
+from app.services.downloads.downloader import download_coordinator
 from app.services.ingest.fill_status import fill_status_tracker
 from app.services.playback.playback_enhancement import shutdown_enhancements
-from app.services.scheduler import init_scheduler
+from app.services.operations.scheduler import init_scheduler
 from app.services.operations.listen_manager import listen_manager
-from app.services.maintenance import maintenance_coordinator
-from app.services.source_client import close_shared_clients
+from app.services.operations.maintenance import maintenance_coordinator
+from app.services.sources.source_client import close_shared_clients
 from app.services.shared.tls import get_ssl_context
-from app.services.aggregator import migrate_video_cache_norm_title, refresh_aggregated_view
+from app.services.catalog.aggregator import migrate_video_cache_norm_title, refresh_aggregated_view
 
 
 DEFAULT_SYSTEM_CATEGORIES = [
@@ -531,11 +531,11 @@ async def lifespan(app: FastAPI):
     _maybe_enable_stack_dump()
     loop_lag_task = asyncio.create_task(_loop_lag_watchdog())
 
-    from app.services.category_link_queue import (
+    from app.services.catalog.category_link_queue import (
         recover_jobs,
         run_category_link_worker,
     )
-    from app.services.video_category_projection import ensure_projection_trigger
+    from app.services.catalog.video_category_projection import ensure_projection_trigger
 
     async with async_session_factory() as db:
         await ensure_projection_trigger(db)

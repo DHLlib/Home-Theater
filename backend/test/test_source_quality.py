@@ -9,7 +9,7 @@ from app.models import (
     Site,
     VideoCache,
 )
-from app.services.aggregator import normalize_title
+from app.services.catalog.aggregator import normalize_title
 from app.services.playback.media_metadata import MediaMetadata, upsert_media_metadata
 from app.services.playback.source_quality import (
     SourceQualityStats,

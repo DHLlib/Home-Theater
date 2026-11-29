@@ -10,10 +10,10 @@ LOG_DIR = os.path.join(os.path.dirname(__file__), "..", "logs")
 # 日志分类映射：前缀 -> 文件名
 LOG_CATEGORIES: list[tuple[str, str]] = [
     ("app.api.", "api.log"),
-    ("app.services.source_client", "source.log"),
-    ("app.services.scheduler", "crawler.log"),
-    ("app.services.crawler", "crawler.log"),
-    ("app.services.downloader", "download.log"),
+    ("app.services.sources.source_client", "source.log"),
+    ("app.services.operations.scheduler", "crawler.log"),
+    ("app.services.ingest.crawler", "crawler.log"),
+    ("app.services.downloads.downloader", "download.log"),
 ]
 DEFAULT_LOG = "app.log"
 
@@ -76,9 +76,9 @@ def setup_logging() -> None:
     class _ExcludeCrawlerFilter(logging.Filter):
         def filter(self, record: logging.LogRecord) -> bool:
             return not record.name.startswith((
-                "app.services.source_client",
-                "app.services.scheduler",
-                "app.services.crawler",
+                "app.services.sources.source_client",
+                "app.services.operations.scheduler",
+                "app.services.ingest.crawler",
             ))
 
     console_handler = logging.StreamHandler()

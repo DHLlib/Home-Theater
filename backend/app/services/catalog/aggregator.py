@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db import engine
-from app.services.category_links import (
+from app.services.catalog.category_links import (
     backfill_video_categories,
     load_category_decision_maps,
     pick_system_category,
@@ -736,7 +736,7 @@ async def incrementally_update_aggregated_tables(
             await db.execute(src_table.insert(), source_rows)
             await db.commit()
 
-        from app.services.category_links import refresh_remote_source_counts
+        from app.services.catalog.category_links import refresh_remote_source_counts
 
         affected_sites = sorted(
             {
@@ -773,7 +773,7 @@ async def rebuild_aggregated_tables(db: AsyncSession) -> bool:
         if ok:
             # SQL 全量重建不参与投票，重建后统一回填视频级分类
             try:
-                from app.services.category_links import refresh_remote_source_counts
+                from app.services.catalog.category_links import refresh_remote_source_counts
 
                 await refresh_remote_source_counts(db)
                 await backfill_video_categories(db)

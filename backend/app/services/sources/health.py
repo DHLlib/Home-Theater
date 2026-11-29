@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 import httpx
 
-from app.services.source_client import SourceClient, SourceProtocolError
+from app.services.sources.source_client import SourceClient, SourceProtocolError
 
 
 @dataclass

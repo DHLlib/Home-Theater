@@ -10,7 +10,7 @@ import asyncio
 from sqlalchemy import text
 
 from app.db import async_session_factory
-from app.services.aggregator import refresh_aggregated_view
+from app.services.catalog.aggregator import refresh_aggregated_view
 
 # 只处理长度超过 4 位、且前 4 位落在 1900-2100 的记录
 _NORMALIZE_YEAR_SQL = """

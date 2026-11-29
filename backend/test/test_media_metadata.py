@@ -11,7 +11,7 @@ from app.models import (
     Site,
     VideoCache,
 )
-from app.services.aggregator import normalize_title
+from app.services.catalog.aggregator import normalize_title
 from app.services.playback.media_analysis import analyze_candidates
 from app.services.playback.media_metadata import (
     MediaMetadata,

@@ -25,7 +25,7 @@ from app.models import (
     VideoCategory,
     _utcnow,
 )
-from app.services.video_category_projection import (
+from app.services.catalog.video_category_projection import (
     rebuild_all,
     recompute_for_site_remotes,
 )
@@ -370,7 +370,7 @@ async def refresh_remote_source_counts(
 
 async def refresh_site_remote_categories(db: AsyncSession, site: Site) -> dict:
     """拉取 ac=list 并 upsert 远程分类快照；不删除仍被挂载的旧行。"""
-    from app.services.source_client import SourceClient
+    from app.services.sources.source_client import SourceClient
 
     async with SourceClient(
         site_id=site.id, base_url=site.base_url, name=site.name

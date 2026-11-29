@@ -33,9 +33,9 @@ from app.constants import (
 from app.db import async_session_factory
 from app.models import AppConfig, Site, SiteHealthCounter, SiteProbeLog, _utcnow
 from app.services.playback import playback_guard
-from app.services.crawler import Crawler
-from app.services.health import ProbeResult, probe
-from app.services.maintenance import maintenance_coordinator
+from app.services.ingest.crawler import Crawler
+from app.services.sources.health import ProbeResult, probe
+from app.services.operations.maintenance import maintenance_coordinator
 from app.services.shared.notify_sender import Event, notify_sender
 
 logger = logging.getLogger(__name__)

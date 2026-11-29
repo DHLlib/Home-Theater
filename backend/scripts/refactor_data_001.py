@@ -509,7 +509,7 @@ async def main() -> None:
         await backfill_projection()
         await add_foreign_keys()
         from app.db import async_session_factory
-        from app.services.video_category_projection import ensure_projection_trigger
+        from app.services.catalog.video_category_projection import ensure_projection_trigger
 
         async with async_session_factory() as db:
             await ensure_projection_trigger(db)

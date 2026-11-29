@@ -4,7 +4,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models import Site, VideoCache
-from app.services.crawler import Crawler
+from app.services.ingest.crawler import Crawler
 
 
 def _sample_entry(site_id: int, original_id: str, title: str, norm_title: str) -> dict:
@@ -79,7 +79,7 @@ async def test_batch_upsert_list_fields_retries_on_execute_failure(db_session, m
     monkeypatch.setattr(db_session, "execute", flaky_execute)
 
     # 将重试基础间隔调短，避免测试等待过久
-    import app.services.crawler as crawler_module
+    import app.services.ingest.crawler as crawler_module
     monkeypatch.setattr(crawler_module, "RETRY_BASE_DELAY_SECONDS", 0.001)
 
     affected = await crawler._batch_upsert_list_fields(db_session, entries)
@@ -109,7 +109,7 @@ async def test_batch_upsert_list_fields_returns_false_after_final_failure(
 
     monkeypatch.setattr(db_session, "execute", always_fail)
 
-    import app.services.crawler as crawler_module
+    import app.services.ingest.crawler as crawler_module
     monkeypatch.setattr(crawler_module, "RETRY_BASE_DELAY_SECONDS", 0.001)
 
     affected = await crawler._batch_upsert_list_fields(db_session, entries)

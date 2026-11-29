@@ -34,7 +34,7 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from app.db import async_session_factory, engine  # noqa: E402
-from app.services.aggregator import refresh_aggregated_view  # noqa: E402
+from app.services.catalog.aggregator import refresh_aggregated_view  # noqa: E402
 
 _COUNTS_SQL = text(
     """

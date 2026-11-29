@@ -11,12 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db import get_db
 from app.errors import site_not_found, validation_error
 from app.models import CategoryLinkJob, Site
-from app.services.category_link_queue import (
+from app.services.catalog.category_link_queue import (
     enqueue_job,
     job_payload,
     queue_counts,
 )
-from app.services.category_links import (
+from app.services.catalog.category_links import (
     attach_affected_videos,
     category_counts,
     category_summary,
