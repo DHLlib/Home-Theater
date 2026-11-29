@@ -23,12 +23,12 @@ def _level_from_string(level: str) -> int:
 
 
 class _NamePrefixFilter(logging.Filter):
-    def __init__(self, prefix: str):
+    def __init__(self, prefixes: str | tuple[str, ...]):
         super().__init__()
-        self.prefix = prefix
+        self.prefixes = (prefixes,) if isinstance(prefixes, str) else prefixes
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return record.name.startswith(self.prefix)
+        return any(record.name.startswith(prefix) for prefix in self.prefixes)
 
 
 class _DefaultFilter(logging.Filter):
@@ -42,7 +42,7 @@ class _DefaultFilter(logging.Filter):
 
 def _make_handler(log_file: str, level: int, formatter: logging.Formatter) -> RotatingFileHandler:
     path = os.path.join(LOG_DIR, log_file)
-    handler = RotatingFileHandler(
+    handler = _SafeRotatingFileHandler(
         path,
         maxBytes=LOG_MAX_BYTES,
         backupCount=LOG_BACKUP_COUNT,
@@ -51,6 +51,22 @@ def _make_handler(log_file: str, level: int, formatter: logging.Formatter) -> Ro
     handler.setLevel(level)
     handler.setFormatter(formatter)
     return handler
+
+
+class _SafeRotatingFileHandler(RotatingFileHandler):
+    """Windows 上日志被 tail/杀软/其他进程短暂占用时，轮转失败不能打断日志。
+
+    RotatingFileHandler 默认在 rename 失败时抛 OSError，logging 会打印
+    「--- Logging error ---」并把异常带到业务栈里。这里保留当前文件继续写，
+    等下一次达到阈值再尝试轮转。
+    """
+
+    def doRollover(self) -> None:  # type: ignore[override]
+        try:
+            super().doRollover()
+        except OSError:
+            if self.stream is None:
+                self.stream = self._open()
 
 
 def setup_logging() -> None:
@@ -63,11 +79,20 @@ def setup_logging() -> None:
     formatter = logging.Formatter(fmt, datefmt=datefmt)
 
     categorized_prefixes: list[str] = []
-    category_handlers: list[RotatingFileHandler] = []
-    for prefix, filename in LOG_CATEGORIES:
+    for prefix, _filename in LOG_CATEGORIES:
         categorized_prefixes.append(prefix)
+
+    # 同一日志文件只能有一个 handler。scheduler/crawler 都写 crawler.log，
+    # 如果各建一个 RotatingFileHandler，Windows 轮转时另一个句柄仍占用文件，
+    # 必然触发 PermissionError（见日志抢占问题）。
+    handlers_by_file: dict[str, list[str]] = {}
+    for prefix, filename in LOG_CATEGORIES:
+        handlers_by_file.setdefault(filename, []).append(prefix)
+
+    category_handlers: list[RotatingFileHandler] = []
+    for filename, prefixes in handlers_by_file.items():
         handler = _make_handler(filename, level, formatter)
-        handler.addFilter(_NamePrefixFilter(prefix))
+        handler.addFilter(_NamePrefixFilter(tuple(prefixes)))
         category_handlers.append(handler)
 
     default_handler = _make_handler(DEFAULT_LOG, level, formatter)
