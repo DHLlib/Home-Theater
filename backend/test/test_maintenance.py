@@ -185,7 +185,43 @@ async def test_cancelled_waiting_handler_stops_retrying(
     await coordinator.cancel(job["id"])
     final = await coordinator.wait(job["id"])
     assert final["state"] == "cancelled"
+    assert final["error"] is None
     assert len(attempts) == 1
+
+
+def test_enrich_jobs_adds_wait_reason_and_queue_position():
+    jobs = [
+        {
+            "id": "w2",
+            "state": "waiting",
+            "created_at": "2026-01-01T00:00:02Z",
+            "details": {"wait_reason": "等待全局操作结束：full"},
+            "error": "等待全局操作结束：full",
+        },
+        {
+            "id": "run",
+            "state": "running",
+            "created_at": "2026-01-01T00:00:03Z",
+            "details": {},
+            "error": None,
+        },
+        {
+            "id": "w1",
+            "state": "waiting",
+            "created_at": "2026-01-01T00:00:01Z",
+            "details": {},
+            "error": "等待同站任务",
+        },
+    ]
+
+    enriched = maintenance_api._enrich_jobs(jobs)
+    by_id = {job["id"]: job for job in enriched}
+
+    assert by_id["w1"]["queue_position"] == 1
+    assert by_id["w2"]["queue_position"] == 2
+    assert by_id["run"]["queue_position"] is None
+    assert by_id["w1"]["wait_reason"] == "等待同站任务"
+    assert by_id["w2"]["wait_reason"] == "等待全局操作结束：full"
 
 
 async def test_handler_invalid_state_falls_back_to_done(coordinator, db_session):
@@ -663,6 +699,7 @@ async def test_overview_empty_when_no_sites(db_session, coordinator, monkeypatch
         data = resp.json()
     assert data["sites"] == []
     assert isinstance(data["jobs"], list)
+    assert data["queue"] == {"active": 0, "running": 0, "waiting": 0, "queued": 0}
     assert "sites" in data["schedules"]
 
 

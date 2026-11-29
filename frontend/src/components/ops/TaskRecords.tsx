@@ -77,7 +77,10 @@ function ActiveJob({
       </div>
       <div className="ops-task-active-meta">
         <b>{waiting ? "等待资源释放" : known ? `${done} / ${total}` : "扫描中"}</b>
-        <span>发起于 {formatFullTime(job.created_at)}</span>
+        <span>
+          发起于 {formatFullTime(job.created_at)}
+          {job.queue_position != null ? ` · 队列第 ${job.queue_position} 位` : ""}
+        </span>
       </div>
       {job.error && <div className="ops-task-active-error">{job.error}</div>}
       {fill && fillSites.length > 0 && (
@@ -119,7 +122,10 @@ function ActiveJob({
 
 function TaskRow({ job, siteName }: { job: MaintenanceJob; siteName: string }) {
   return (
-    <div className="ops-task-row" title={job.error ?? undefined}>
+    <div
+      className="ops-task-row"
+      title={job.state === "cancelled" ? undefined : job.error ?? undefined}
+    >
       <div className="ops-task-name">
         {kindLabel(job.kind)}
         <span className="ops-task-site">{siteName}</span>
@@ -132,7 +138,9 @@ function TaskRow({ job, siteName }: { job: MaintenanceJob; siteName: string }) {
       <span className="ops-task-trigger">{triggerLabel(job.trigger)}</span>
       <span className="ops-task-brief">{jobBrief(job) || "—"}</span>
       <span className="ops-task-time">{formatShortTime(job.created_at)}</span>
-      {job.error && <span className="ops-task-error">{job.error}</span>}
+      {job.error && job.state !== "cancelled" && (
+        <span className="ops-task-error">{job.error}</span>
+      )}
     </div>
   );
 }
@@ -153,6 +161,18 @@ export default function TaskRecords({
             new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
         ),
     [jobs]
+  );
+  const waiting = useMemo(
+    () => active.filter((job) => job.state === "waiting"),
+    [active]
+  );
+  const running = useMemo(
+    () => active.filter((job) => job.state === "running"),
+    [active]
+  );
+  const queued = useMemo(
+    () => active.filter((job) => job.state === "queued"),
+    [active]
   );
   const manual = useMemo(
     () =>
@@ -249,10 +269,41 @@ export default function TaskRecords({
   } else {
     body = (
       <>
-        {active.length > 0 && (
+        {waiting.length > 0 && (
+          <div className="ops-task-group">
+            <div className="ops-task-group-title">
+              等待中
+              <span className="ops-task-group-hint">
+                资源释放后自动继续，也可取消
+              </span>
+            </div>
+            {waiting.map((job) => (
+              <ActiveJob
+                key={job.id}
+                job={job}
+                siteName={siteName(job)}
+                onCancel={onCancel}
+              />
+            ))}
+          </div>
+        )}
+        {running.length > 0 && (
           <div className="ops-task-group">
             <div className="ops-task-group-title">进行中</div>
-            {active.map((job) => (
+            {running.map((job) => (
+              <ActiveJob
+                key={job.id}
+                job={job}
+                siteName={siteName(job)}
+                onCancel={onCancel}
+              />
+            ))}
+          </div>
+        )}
+        {queued.length > 0 && (
+          <div className="ops-task-group">
+            <div className="ops-task-group-title">排队中</div>
+            {queued.map((job) => (
               <ActiveJob
                 key={job.id}
                 job={job}
@@ -328,9 +379,9 @@ export default function TaskRecords({
         <span className="ops-section-chev">
           <ChevronIcon />
         </span>
-        <span className="ops-section-title">任务记录</span>
+        <span className="ops-section-title">任务中心</span>
         {active.length > 0 && (
-          <span className="ops-state is-active">进行中 {active.length}</span>
+          <span className="ops-state is-active">活动任务 {active.length}</span>
         )}
         <span className="ops-section-count">
           {loading ? "加载中" : error ? "加载失败" : `最近 ${countText} 条`}

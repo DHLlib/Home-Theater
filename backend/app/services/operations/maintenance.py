@@ -206,6 +206,7 @@ class MaintenanceCoordinator:
         while True:
             if ctx.cancel_event.is_set():
                 snap["state"] = "cancelled"
+                snap["error"] = None
                 break
 
             snap["state"] = "running"
@@ -222,6 +223,7 @@ class MaintenanceCoordinator:
                 # wait() 的等待方不应被波及
                 if ctx.cancel_event.is_set():
                     snap["state"] = "cancelled"
+                    snap["error"] = None
                 else:
                     snap["state"] = "interrupted"
                     snap["error"] = snap["error"] or "服务关闭，任务中断"
@@ -235,6 +237,7 @@ class MaintenanceCoordinator:
             if ctx.cancel_event.is_set():
                 # 合作式取消：即使 handler 正常返回也标 cancelled
                 snap["state"] = "cancelled"
+                snap["error"] = None
                 break
 
             # handler 明确表示资源/同站冲突：保持任务活动，等待后自动重试。
@@ -276,6 +279,7 @@ class MaintenanceCoordinator:
                 except asyncio.CancelledError:
                     if ctx.cancel_event.is_set():
                         snap["state"] = "cancelled"
+                        snap["error"] = None
                     else:
                         snap["state"] = "interrupted"
                         snap["error"] = snap["error"] or "服务关闭，任务中断"
@@ -283,6 +287,7 @@ class MaintenanceCoordinator:
 
                 if ctx.cancel_event.is_set():
                     snap["state"] = "cancelled"
+                    snap["error"] = None
                     break
                 defer_attempts += 1
                 continue

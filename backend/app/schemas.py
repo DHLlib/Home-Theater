@@ -461,6 +461,10 @@ class MaintenanceJobOut(BaseModel):
     finished_at: str | None = None
     # 重复提交时命中已有活动任务，返回该任务的快照并置 True
     deduplicated: bool | None = None
+    # waiting 状态的可读原因；由 API 从 details/error 提取
+    wait_reason: str | None = None
+    # 等待队列中的位置（从 1 开始）；仅 waiting 任务有值
+    queue_position: int | None = None
 
 
 class MaintenanceJobCreate(BaseModel):
@@ -483,10 +487,18 @@ class SiteMaintenanceStatus(BaseModel):
     active_job_ids: list[str] = Field(default_factory=list)
 
 
+class MaintenanceQueueSummary(BaseModel):
+    active: int = 0
+    running: int = 0
+    waiting: int = 0
+    queued: int = 0
+
+
 class MaintenanceOverview(BaseModel):
     sites: list[SiteMaintenanceStatus] = Field(default_factory=list)
     jobs: list[MaintenanceJobOut] = Field(default_factory=list)
     schedules: dict = Field(default_factory=dict)
+    queue: MaintenanceQueueSummary = Field(default_factory=MaintenanceQueueSummary)
 
 
 # ===== AC-026: 智能分类映射 Schema =====

@@ -185,7 +185,8 @@ export function cardMeta(
 ): { text: string; active: boolean } {
   if (job) {
     if (job.state === "waiting") {
-      return { active: true, text: `等待中 · ${kindLabel(job.kind)}` };
+      const position = job.queue_position != null ? ` · 第 ${job.queue_position} 位` : "";
+      return { active: true, text: `等待中 · ${kindLabel(job.kind)}${position}` };
     }
     return { active: true, text: `任务中 · ${kindLabel(job.kind)}` };
   }

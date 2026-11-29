@@ -423,9 +423,15 @@ export default function SiteOpsSheet({
                     <span className="ops-history-time">
                       {formatShortTime(job.created_at)}
                     </span>
-                    <span className="ops-history-grow">
+                    <span
+                      className="ops-history-grow"
+                      title={job.wait_reason ?? job.error ?? undefined}
+                    >
                       {kindLabel(job.kind)}
                       {job.trigger ? ` · ${triggerLabel(job.trigger)}` : ""}
+                      {job.queue_position != null
+                        ? ` · 队列第 ${job.queue_position} 位`
+                        : ""}
                     </span>
                     <span className={`ops-state is-${stateTone(job.state)}`}>
                       {stateLabel(job.state)}

@@ -20,6 +20,7 @@ from app.schemas import (
     MaintenanceJobCreate,
     MaintenanceJobOut,
     MaintenanceOverview,
+    MaintenanceQueueSummary,
     SiteMaintenanceStatus,
 )
 from app.services.operations.maintenance import JobContext, maintenance_coordinator
@@ -51,6 +52,23 @@ def _load_json(raw: str | None) -> dict:
     except json.JSONDecodeError:
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _enrich_jobs(jobs: list[dict]) -> list[dict]:
+    """补充等待原因和队列位置；不修改数据库，只改 API 视图。"""
+    waiting = sorted(
+        (job for job in jobs if job.get("state") == "waiting"),
+        key=lambda job: job.get("created_at") or "",
+    )
+    positions = {job["id"]: index + 1 for index, job in enumerate(waiting)}
+    for job in jobs:
+        details = job.get("details") or {}
+        reason = details.get("wait_reason")
+        if not reason and job.get("state") == "waiting":
+            reason = job.get("error")
+        job["wait_reason"] = reason
+        job["queue_position"] = positions.get(job["id"])
+    return jobs
 
 
 # ------------------------------------------------------------------
@@ -125,7 +143,8 @@ async def list_maintenance_jobs(
     limit: int = Query(30, ge=1, le=MAINTENANCE_LIST_LIMIT_MAX),
     active_only: bool = Query(False),
 ):
-    return await maintenance_coordinator.list_jobs(limit=limit, active_only=active_only)
+    jobs = await maintenance_coordinator.list_jobs(limit=limit, active_only=active_only)
+    return _enrich_jobs(jobs)
 
 
 @router.get("/jobs/{job_id}", response_model=MaintenanceJobOut)
@@ -133,6 +152,10 @@ async def get_maintenance_job(job_id: str):
     job = await maintenance_coordinator.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="任务不存在")
+    active = await maintenance_coordinator.list_jobs(active_only=True)
+    # 活动任务列表可能已包含当前任务，去重后再计算队列位置，避免同一 job 被算两次
+    others = [item for item in active if item["id"] != job_id]
+    _enrich_jobs([job, *others])
     return job
 
 
@@ -213,6 +236,12 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
     schedule_sites = schedules.get("sites", {}) if isinstance(schedules, dict) else {}
 
     active_jobs = await maintenance_coordinator.list_jobs(active_only=True)
+    queue = MaintenanceQueueSummary(
+        active=len(active_jobs),
+        running=sum(1 for job in active_jobs if job["state"] == "running"),
+        waiting=sum(1 for job in active_jobs if job["state"] == "waiting"),
+        queued=sum(1 for job in active_jobs if job["state"] == "queued"),
+    )
 
     def _active_ids(site_id: int) -> list[str]:
         return [
@@ -270,9 +299,10 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
             )
         )
 
-    jobs = await maintenance_coordinator.list_jobs()
+    jobs = _enrich_jobs(await maintenance_coordinator.list_jobs())
     return MaintenanceOverview(
         sites=site_statuses,
         jobs=[MaintenanceJobOut(**job) for job in jobs],
         schedules=schedules,
+        queue=queue,
     )

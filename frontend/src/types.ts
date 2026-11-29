@@ -573,6 +573,10 @@ export interface MaintenanceJob {
   finished_at: string | null;
   /** true = 已有同类活动任务，本次提交被去重，返回的是原有任务 */
   deduplicated?: boolean;
+  /** waiting 状态的可读原因 */
+  wait_reason?: string | null;
+  /** 等待队列位置，从 1 开始；仅 waiting 任务有值 */
+  queue_position?: number | null;
 }
 
 export interface MaintenanceProgressEvent {
@@ -613,10 +617,18 @@ export interface MaintenanceScheduleSnapshot {
   sites: Record<string, SiteScheduleInfo>;
 }
 
+export interface MaintenanceQueueSummary {
+  active: number;
+  running: number;
+  waiting: number;
+  queued: number;
+}
+
 export interface MaintenanceOverview {
   sites: SiteMaintenanceStatus[];
   jobs: MaintenanceJob[];
   schedules: MaintenanceScheduleSnapshot;
+  queue: MaintenanceQueueSummary;
 }
 
 // ===== SystemCategory: 系统分类（父子层级）=====

@@ -1653,3 +1653,10 @@
     width: 100%;
   }
 }
+
+.ops-task-group-hint {
+  margin-left: 8px;
+  color: var(--text-muted);
+  font-weight: 400;
+  font-size: 11px;
+}
