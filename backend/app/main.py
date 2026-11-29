@@ -10,7 +10,21 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import Response
 
-from app.api import category_settings, favorites, downloads, maintenance, play, progress, settings_api, sites, sse, system_categories, videos
+from app.api import (
+    category_settings,
+    downloads,
+    favorites,
+    maintenance,
+    play,
+    progress,
+    settings_api,
+    sites,
+    sse,
+    system_categories,
+    videos,
+    videos_admin,
+    videos_cleanup,
+)
 from app.config import settings
 from app.db import async_session_factory, engine, init_db
 from app.errors import ApiError, api_error_handler, generic_exception_handler, http_exception_handler
@@ -662,6 +676,8 @@ app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=5)
 
 app.include_router(sites.router, prefix="/api")
 app.include_router(videos.router, prefix="/api")
+app.include_router(videos_admin.router, prefix="/api")
+app.include_router(videos_cleanup.router, prefix="/api")
 app.include_router(play.router, prefix="/api")
 app.include_router(downloads.router, prefix="/api")
 app.include_router(progress.router, prefix="/api")

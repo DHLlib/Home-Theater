@@ -465,7 +465,7 @@ async def test_api_start_crawl_full_with_fake_crawler(db_session, coordinator, m
 
 
 async def test_api_start_cleanup_uses_videos_adapter(db_session, coordinator, monkeypatch):
-    import app.api.videos as videos_api
+    import app.api.videos_cleanup as videos_cleanup
 
     calls = []
 
@@ -479,7 +479,7 @@ async def test_api_start_cleanup_uses_videos_adapter(db_session, coordinator, mo
             "progress_total": 10,
         }
 
-    monkeypatch.setattr(videos_api, "run_cleanup_managed", fake_cleanup, raising=False)
+    monkeypatch.setattr(videos_cleanup, "run_cleanup_managed", fake_cleanup, raising=False)
     async with _client_for(db_session, coordinator, monkeypatch) as client:
         resp = await client.post(
             "/api/maintenance/jobs/cache.cleanup",

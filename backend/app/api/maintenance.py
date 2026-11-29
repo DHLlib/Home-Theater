@@ -1,7 +1,7 @@
 """统一维护任务 API：长任务提交 / 查询 / 取消 + 站点维护总览。
 
 路由只做参数校验与调用协调器，具体业务在执行器（scheduler.crawler /
-app.api.videos 的清理适配器）。执行器依赖延迟 import，避免循环依赖：
+app.api.videos_cleanup 的清理适配器）。执行器依赖延迟 import，避免循环依赖：
 scheduler → crawler →（经 main 注册）本模块。
 """
 from __future__ import annotations
@@ -63,10 +63,10 @@ def _build_handler(kind: str, body: MaintenanceJobCreate):
         site_id, dry_run, speed = body.site_id, body.dry_run, body.speed
 
         async def _cleanup(ctx: JobContext):
-            # 清理适配器由 videos 模块提供（延迟 import 避免循环依赖）
-            from app.api import videos as videos_api
+            # 清理适配器由 videos_cleanup 模块提供（延迟 import 避免循环依赖）
+            from app.api import videos_cleanup
 
-            return await videos_api.run_cleanup_managed(site_id, dry_run, speed, ctx)
+            return await videos_cleanup.run_cleanup_managed(site_id, dry_run, speed, ctx)
 
         return _cleanup
 

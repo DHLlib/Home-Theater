@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 import app.services.operations.maintenance as maintenance_module
 from app.api import sites as sites_api
-from app.api import videos as videos_api
+from app.api import videos_admin, videos_cleanup
 from app.models import (
     AppConfig,
     MaintenanceJob,
@@ -45,10 +45,10 @@ from conftest import async_session_factory
 @pytest.fixture(autouse=True)
 def _reset_shared_state():
     fill_status_tracker.reset()
-    videos_api._reset_cleanup_state()
+    videos_cleanup._reset_cleanup_state()
     yield
     fill_status_tracker.reset()
-    videos_api._reset_cleanup_state()
+    videos_cleanup._reset_cleanup_state()
 
 
 @pytest.fixture
@@ -170,7 +170,7 @@ def fake_cleanup_client(monkeypatch):
     _FakeCleanupClient.returned_ids = None
     _FakeCleanupClient.gate = None
     _FakeCleanupClient.entered = None
-    monkeypatch.setattr(videos_api, "SourceClient", _FakeCleanupClient)
+    monkeypatch.setattr(videos_cleanup, "SourceClient", _FakeCleanupClient)
     return _FakeCleanupClient
 
 
@@ -402,15 +402,15 @@ async def test_trigger_full_returns_real_job_and_dedupes(
 
     crawler = Crawler(async_session_factory)
     crawler._running = True
-    monkeypatch.setattr(videos_api.scheduler_module, "crawler", crawler)
+    monkeypatch.setattr(videos_admin.scheduler_module, "crawler", crawler)
 
-    r1 = await videos_api.trigger_full()
+    r1 = await videos_admin.trigger_full()
     assert r1["started"] is True
     assert r1["job_id"]
     assert "已启动" in r1["message"]
 
     # 任务在途时重复触发：去重，不能假报已启动
-    r2 = await videos_api.trigger_full()
+    r2 = await videos_admin.trigger_full()
     assert r2["started"] is False
     assert r2["job_id"] == r1["job_id"]
     assert "未重复启动" in r2["message"]
@@ -431,9 +431,9 @@ async def test_trigger_incremental_via_api(
 
     crawler = Crawler(async_session_factory)
     crawler._running = True
-    monkeypatch.setattr(videos_api.scheduler_module, "crawler", crawler)
+    monkeypatch.setattr(videos_admin.scheduler_module, "crawler", crawler)
 
-    r = await videos_api.trigger_incremental(1)
+    r = await videos_admin.trigger_incremental(1)
     assert r["started"] is True
     assert r["site_id"] == 1
     final = await coordinator.wait(r["job_id"])
@@ -448,9 +448,9 @@ async def test_fill_api_submits_detail_fill_job(
 
     crawler = Crawler(async_session_factory)
     crawler._running = True
-    monkeypatch.setattr(videos_api.scheduler_module, "crawler", crawler)
+    monkeypatch.setattr(videos_admin.scheduler_module, "crawler", crawler)
 
-    resp = await videos_api.fill_videolist(FillVideolistRequest(site_id=None))
+    resp = await videos_admin.fill_videolist(FillVideolistRequest(site_id=None))
     assert resp.started is True
     assert "已启动" in resp.message
 
@@ -460,7 +460,7 @@ async def test_fill_api_submits_detail_fill_job(
     final = await coordinator.wait(active["id"])
     assert final["state"] == "done"
 
-    status = await videos_api.fill_videolist_status()
+    status = await videos_admin.fill_videolist_status()
     assert status.state == "done"
     assert status.filled == 1
 
@@ -479,9 +479,9 @@ async def test_fill_api_conflict_returns_not_started(
     await _make_site(db_session, 1)
     crawler = Crawler(async_session_factory)
     crawler._fill_active = True  # 模拟任务在途
-    monkeypatch.setattr(videos_api.scheduler_module, "crawler", crawler)
+    monkeypatch.setattr(videos_admin.scheduler_module, "crawler", crawler)
 
-    resp = await videos_api.fill_videolist(FillVideolistRequest(site_id=None))
+    resp = await videos_admin.fill_videolist(FillVideolistRequest(site_id=None))
     assert resp.started is False
     assert "未重复启动" in resp.message
 
@@ -507,15 +507,15 @@ async def test_cleanup_managed_done_reports_details(
             progress_calls.append(details)
 
     ctx = _Ctx()
-    result = await videos_api.run_cleanup_managed(None, False, "eco", ctx)
+    result = await videos_cleanup.run_cleanup_managed(None, False, "eco", ctx)
 
     assert result["state"] == "done"
     assert result["details"]["cleanup"]["checked"] == 2
     assert result["details"]["cleanup"]["deleted"] == 0
     assert result["progress_completed"] == 2
     assert progress_calls  # details.cleanup 有定期回报
-    assert videos_api._CLEANUP_STATE["running"] is False
-    assert videos_api._CLEANUP_TASK is not None
+    assert videos_cleanup._CLEANUP_STATE["running"] is False
+    assert videos_cleanup._CLEANUP_TASK is not None
 
 
 async def test_cleanup_cancel_bridges_to_worker(db_session, fake_cleanup_client):
@@ -533,7 +533,7 @@ async def test_cleanup_cancel_bridges_to_worker(db_session, fake_cleanup_client)
 
     ctx = _Ctx()
     task = asyncio.create_task(
-        videos_api.run_cleanup_managed(None, False, "eco", ctx)
+        videos_cleanup.run_cleanup_managed(None, False, "eco", ctx)
     )
     await asyncio.wait_for(_FakeCleanupClient.entered.wait(), timeout=5)
     ctx.cancel_event.set()
@@ -541,10 +541,10 @@ async def test_cleanup_cancel_bridges_to_worker(db_session, fake_cleanup_client)
     result = await task
 
     # cancel_event 桥接到 cancel_requested，worker 边界响应后收尾
-    assert videos_api._CLEANUP_STATE["cancel_requested"] is True
+    assert videos_cleanup._CLEANUP_STATE["cancel_requested"] is True
     assert result["state"] == "partial"
     assert result["error"] == "已取消"
-    assert videos_api._CLEANUP_STATE["running"] is False
+    assert videos_cleanup._CLEANUP_STATE["running"] is False
 
 
 async def test_cleanup_api_start_dedupe_and_cancel(
@@ -555,17 +555,17 @@ async def test_cleanup_api_start_dedupe_and_cancel(
     _FakeCleanupClient.gate = asyncio.Event()
     _FakeCleanupClient.entered = asyncio.Event()
 
-    r1 = await videos_api.cleanup_expired(site_id=None, dry_run=False, speed="eco")
+    r1 = await videos_cleanup.cleanup_expired(site_id=None, dry_run=False, speed="eco")
     assert r1["started"] is True
     assert r1["job_id"]
 
     await asyncio.wait_for(_FakeCleanupClient.entered.wait(), timeout=5)
     # 运行中重复启动 → 去重
-    r2 = await videos_api.cleanup_expired(site_id=None, dry_run=False, speed="eco")
+    r2 = await videos_cleanup.cleanup_expired(site_id=None, dry_run=False, speed="eco")
     assert r2["started"] is False
 
     # 旧取消入口通过协调器 find_active + cancel 工作
-    r3 = await videos_api.cleanup_expired_cancel()
+    r3 = await videos_cleanup.cleanup_expired_cancel()
     assert r3["cancelled"] is True
     _FakeCleanupClient.gate.set()
     final = await coordinator.wait(r1["job_id"])
@@ -573,7 +573,7 @@ async def test_cleanup_api_start_dedupe_and_cancel(
     assert final["cancel_requested"] is True
 
     # 没有活动任务时取消返回 False
-    r4 = await videos_api.cleanup_expired_cancel()
+    r4 = await videos_cleanup.cleanup_expired_cancel()
     assert r4["cancelled"] is False
 
 
@@ -722,14 +722,14 @@ async def test_cleanup_forced_shutdown_cancels_child_worker(
             return None
 
     task = asyncio.create_task(
-        videos_api.run_cleanup_managed(None, False, "eco", _Ctx())
+        videos_cleanup.run_cleanup_managed(None, False, "eco", _Ctx())
     )
     await asyncio.wait_for(_FakeCleanupClient.entered.wait(), timeout=5)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert videos_api._CLEANUP_STATE["running"] is False
+    assert videos_cleanup._CLEANUP_STATE["running"] is False
     assert not [
         pending
         for pending in asyncio.all_tasks()

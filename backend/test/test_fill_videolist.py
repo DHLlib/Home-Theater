@@ -495,13 +495,13 @@ async def test_recover_keeps_finished_task_untouched(db_session):
 # ------------------------------------------------------------------
 
 async def test_api_post_returns_started_and_status(db_session, fake_client, monkeypatch):
-    from app.api import videos as videos_api
+    from app.api import videos_admin
 
     await _make_site(db_session, 1)
     await _add_missing_rows(db_session, 1, ["1"])
 
     crawler = Crawler(async_session_factory)
-    monkeypatch.setattr(videos_api.scheduler_module, "crawler", crawler)
+    monkeypatch.setattr(videos_admin.scheduler_module, "crawler", crawler)
     from app.services.operations.maintenance import MaintenanceCoordinator
     import app.services.operations.maintenance as maintenance_module
 
@@ -513,20 +513,20 @@ async def test_api_post_returns_started_and_status(db_session, fake_client, monk
 
     monkeypatch.setattr(maintenance_module.notify_sender, "send", _no_events)
 
-    resp = await videos_api.fill_videolist(FillVideolistRequest(site_id=None))
+    resp = await videos_admin.fill_videolist(FillVideolistRequest(site_id=None))
     assert resp.started is True
     assert resp.status.state == "running"
     assert "已启动" in resp.message
 
     # 任务在途时 GET status 反映 running
-    status = await videos_api.fill_videolist_status()
+    status = await videos_admin.fill_videolist_status()
     assert isinstance(status, FillStatus)
     assert status.state == "running"
 
     active = coordinator.find_active("detail.fill")
     assert active is not None
     await coordinator.wait(active["id"])
-    status = await videos_api.fill_videolist_status()
+    status = await videos_admin.fill_videolist_status()
     assert status.state == "done"
     assert status.filled == 1
     assert status.sites[0].state == "done"
@@ -535,16 +535,16 @@ async def test_api_post_returns_started_and_status(db_session, fake_client, monk
 async def test_api_post_conflict_returns_not_started(
     db_session, fake_client, monkeypatch
 ):
-    from app.api import videos as videos_api
+    from app.api import videos_admin
 
     await _make_site(db_session, 1)
     await _add_missing_rows(db_session, 1, ["1"])
 
     crawler = Crawler(async_session_factory)
     crawler._fill_active = True  # 模拟任务在途
-    monkeypatch.setattr(videos_api.scheduler_module, "crawler", crawler)
+    monkeypatch.setattr(videos_admin.scheduler_module, "crawler", crawler)
 
-    resp = await videos_api.fill_videolist(FillVideolistRequest(site_id=None))
+    resp = await videos_admin.fill_videolist(FillVideolistRequest(site_id=None))
     assert resp.started is False
     assert "未重复启动" in resp.message
 

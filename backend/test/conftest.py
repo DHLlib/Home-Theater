@@ -44,13 +44,13 @@ async def _prepare_database():
 @pytest.fixture(autouse=True)
 def _isolate_maintenance_dependencies(monkeypatch):
     """维护任务及其测试只能使用测试库，事件不发送到开发环境。"""
-    from app.api import sites, videos
+    from app.api import sites, videos, videos_admin, videos_cleanup
     from app.services.operations import scheduler
     from app.services.sites import site_deleter
     from app.services.operations.maintenance import maintenance_coordinator
     from app.services.shared.notify_sender import notify_sender
 
-    for module in (sites, videos, scheduler, site_deleter):
+    for module in (sites, videos, videos_admin, videos_cleanup, scheduler, site_deleter):
         monkeypatch.setattr(module, "async_session_factory", async_session_factory)
     videos._hidden_cache = None
     monkeypatch.setattr(maintenance_coordinator, "_db_factory", async_session_factory)
