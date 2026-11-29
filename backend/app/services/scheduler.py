@@ -32,11 +32,11 @@ from app.constants import (
 )
 from app.db import async_session_factory
 from app.models import AppConfig, Site, SiteHealthCounter, SiteProbeLog, _utcnow
-from app.services import playback_guard
+from app.services.playback import playback_guard
 from app.services.crawler import Crawler
 from app.services.health import ProbeResult, probe
 from app.services.maintenance import maintenance_coordinator
-from app.services.notify_sender import Event, notify_sender
+from app.services.shared.notify_sender import Event, notify_sender
 
 logger = logging.getLogger(__name__)
 PROBE_INTERVAL = settings.probe_interval  # 站点健康检测间隔（秒）

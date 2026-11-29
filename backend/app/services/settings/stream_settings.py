@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.db import async_session_factory
 from app.models import AppConfig
-from app.services.stream_accel import ACCEL_LEVELS, DEFAULT_LEVEL
+from app.services.playback.stream_accel import ACCEL_LEVELS, DEFAULT_LEVEL
 
 _ENABLED_KEY = "stream_accel_enabled"
 _LEVEL_KEY = "stream_accel_level"

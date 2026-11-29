@@ -10,8 +10,8 @@ from app.models import (
     VideoCache,
 )
 from app.services.aggregator import normalize_title
-from app.services.media_metadata import MediaMetadata, upsert_media_metadata
-from app.services.source_quality import (
+from app.services.playback.media_metadata import MediaMetadata, upsert_media_metadata
+from app.services.playback.source_quality import (
     SourceQualityStats,
     is_recommendable,
     quality_score,

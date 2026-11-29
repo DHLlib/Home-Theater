@@ -12,8 +12,8 @@ from app.models import (
     VideoCache,
 )
 from app.services.aggregator import normalize_title
-from app.services.media_analysis import analyze_candidates
-from app.services.media_metadata import (
+from app.services.playback.media_analysis import analyze_candidates
+from app.services.playback.media_metadata import (
     MediaMetadata,
     load_media_metadata,
     parse_hls_master,
@@ -72,7 +72,7 @@ async def test_media_analysis_is_bounded_and_reuses_fresh_cache(
             method="hls_master",
         )
 
-    monkeypatch.setattr("app.services.media_analysis.probe_media_metadata", fake_probe)
+    monkeypatch.setattr("app.services.playback.media_analysis.probe_media_metadata", fake_probe)
     candidates = [(1, f"video-{index}") for index in range(3)]
 
     first = await analyze_candidates(db_session, candidates)
@@ -108,7 +108,7 @@ async def test_media_analysis_stops_when_request_is_cancelled(db_session, monkey
         calls += 1
         return MediaMetadata(width=1280, height=720, evidence="declared")
 
-    monkeypatch.setattr("app.services.media_analysis.probe_media_metadata", fake_probe)
+    monkeypatch.setattr("app.services.playback.media_analysis.probe_media_metadata", fake_probe)
     checks = 0
 
     async def should_continue():
@@ -228,7 +228,7 @@ async def test_media_analysis_endpoint_returns_hd_recommendation_and_reuses_cach
             method="hls_master",
         )
 
-    monkeypatch.setattr("app.services.media_analysis.probe_media_metadata", fake_probe)
+    monkeypatch.setattr("app.services.playback.media_analysis.probe_media_metadata", fake_probe)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         first = await client.post(

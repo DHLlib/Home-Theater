@@ -16,13 +16,13 @@ from app.db import async_session_factory, engine, init_db
 from app.errors import ApiError, api_error_handler, generic_exception_handler, http_exception_handler
 from app.logging_config import setup_logging
 from app.services.downloader import download_coordinator
-from app.services.fill_status import fill_status_tracker
-from app.services.playback_enhancement import shutdown_enhancements
+from app.services.ingest.fill_status import fill_status_tracker
+from app.services.playback.playback_enhancement import shutdown_enhancements
 from app.services.scheduler import init_scheduler
-from app.services.listen_manager import listen_manager
+from app.services.operations.listen_manager import listen_manager
 from app.services.maintenance import maintenance_coordinator
 from app.services.source_client import close_shared_clients
-from app.services.tls import get_ssl_context
+from app.services.shared.tls import get_ssl_context
 from app.services.aggregator import migrate_video_cache_norm_title, refresh_aggregated_view
 
 

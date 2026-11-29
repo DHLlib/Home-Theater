@@ -44,7 +44,7 @@ from app.constants import (
     WAF_CHALLENGE_BACKOFF_SECONDS,
 )
 from app.models import AggregatedVideoV3, AppConfig, Site, SiteRemoteCategory, VideoCache
-from app.services import playback_guard
+from app.services.playback import playback_guard
 from app.services.aggregator import (
     acquire_operation_lock,
     is_operation_in_progress,
@@ -52,7 +52,7 @@ from app.services.aggregator import (
     refresh_aggregated_view,
     release_operation_lock,
 )
-from app.services.fill_status import fill_status_tracker
+from app.services.ingest.fill_status import fill_status_tracker
 from app.services.source_client import (
     SourceChallengeError,
     SourceClient,

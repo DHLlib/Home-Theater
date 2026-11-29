@@ -21,9 +21,9 @@ from app.constants import (
     PLAYBACK_ENHANCEMENT_START_TIMEOUT_SECONDS,
     PLAYBACK_ENHANCEMENT_TARGET_HEIGHT,
 )
-from app.services.media_metadata import probe_media_metadata
-from app.services.parser import is_hls_suffix
-from app.services.stream_accel import browser_headers
+from app.services.playback.media_metadata import probe_media_metadata
+from app.services.playback.parser import is_hls_suffix
+from app.services.playback.stream_accel import browser_headers
 
 ENHANCEMENT_ALGORITHM = "Lanczos + Unsharp"
 ENHANCEMENT_ROOT = Path(__file__).resolve().parents[1] / "data" / "enhance"

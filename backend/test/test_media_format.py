@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from app.api.downloads import _build_download_file_path
-from app.services.parser import is_hls_suffix
+from app.services.playback.parser import is_hls_suffix
 
 
 @pytest.mark.parametrize(

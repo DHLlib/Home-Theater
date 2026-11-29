@@ -8,7 +8,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from app.services.tls import get_ssl_context
+from app.services.shared.tls import get_ssl_context
 
 from app.constants import DEFAULT_USER_AGENT, HTTP_TIMEOUT_RESOLVE
 

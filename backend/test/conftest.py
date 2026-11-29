@@ -47,7 +47,7 @@ def _isolate_maintenance_dependencies(monkeypatch):
     from app.api import sites, videos
     from app.services import scheduler, site_deleter
     from app.services.maintenance import maintenance_coordinator
-    from app.services.notify_sender import notify_sender
+    from app.services.shared.notify_sender import notify_sender
 
     for module in (sites, videos, scheduler, site_deleter):
         monkeypatch.setattr(module, "async_session_factory", async_session_factory)

@@ -30,7 +30,7 @@ from app.constants import (
     MAINTENANCE_SHUTDOWN_TIMEOUT_SECONDS,
 )
 from app.models import MaintenanceJob, _utcnow
-from app.services.notify_sender import Event, notify_sender
+from app.services.shared.notify_sender import Event, notify_sender
 
 logger = logging.getLogger(__name__)
 

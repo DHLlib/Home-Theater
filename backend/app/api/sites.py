@@ -22,7 +22,7 @@ from app.schemas import (
     SiteImportIn, SiteImportResult,
 )
 from app.services.health import probe as health_probe
-from app.services.site_urls import site_name_key, site_url_key
+from app.services.sites.site_urls import site_name_key, site_url_key
 from app.services.category_links import refresh_site_remote_categories
 
 router = APIRouter(prefix="/sites", tags=["sites"])

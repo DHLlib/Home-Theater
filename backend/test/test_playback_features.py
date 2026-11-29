@@ -5,7 +5,8 @@ from fastapi import FastAPI
 from app.api.play import router as play_router
 from app.api.settings_api import router as settings_router
 from app.db import get_db
-from app.services import feature_settings, playback_guard
+from app.services.playback import playback_guard
+from app.services.settings import feature_settings
 
 
 @pytest.fixture(autouse=True)

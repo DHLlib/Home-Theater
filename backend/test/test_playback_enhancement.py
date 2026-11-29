@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from app.services import playback_enhancement
+from app.services.playback import playback_enhancement
 
 
 def test_enhancement_command_is_lightly_scaled_and_resource_capped(tmp_path):

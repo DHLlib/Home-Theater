@@ -33,27 +33,28 @@ from app.models import (
     _utcnow,
 )
 from app.schemas import Episode, PlaybackEventBatch
-from app.services import feature_settings, playback_enhancement, playback_guard
-from app.services.ad_filter import is_ad_filter_enabled
+from app.services.playback import playback_enhancement, playback_guard
+from app.services.settings import feature_settings
+from app.services.downloads.ad_filter import is_ad_filter_enabled
 from app.services.aggregator import normalize_title
-from app.services.m3u8_sanitizer import sanitize_m3u8
-from app.services.media_analysis import analyze_candidates
-from app.services.media_metadata import (
+from app.services.playback.m3u8_sanitizer import sanitize_m3u8
+from app.services.playback.media_analysis import analyze_candidates
+from app.services.playback.media_metadata import (
     MediaMetadata,
     describe_media,
     load_media_metadata,
     upsert_media_metadata_many,
 )
-from app.services.parser import is_hls_suffix, parse_episodes
-from app.services.resolver import resolve_share_page
+from app.services.playback.parser import is_hls_suffix, parse_episodes
+from app.services.playback.resolver import resolve_share_page
 from app.services.source_client import SourceClient, _safe_year
-from app.services.source_quality import (
+from app.services.playback.source_quality import (
     is_recommendable,
     load_source_quality,
     quality_reason,
     quality_score,
 )
-from app.services.stream_accel import (
+from app.services.playback.stream_accel import (
     browser_headers,
     cache_playlist_text,
     fetch_text,
@@ -67,8 +68,8 @@ from app.services.stream_accel import (
     register_playlist,
     rewrite_playlist,
 )
-from app.services.stream_settings import get_stream_accel
-from app.services.tls import get_ssl_context
+from app.services.settings.stream_settings import get_stream_accel
+from app.services.shared.tls import get_ssl_context
 
 router = APIRouter(prefix="/play", tags=["play"])
 logger = logging.getLogger(__name__)

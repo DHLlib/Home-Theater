@@ -12,7 +12,7 @@ from app.models import Site, VideoCache, _utcnow
 from app.schemas import BatchProbeItem, BatchProbeResult, SiteCreate
 from app.services import site_deleter
 from app.services.aggregator import acquire_operation_lock, release_operation_lock
-from app.services.site_urls import site_name_key, site_url_key
+from app.services.sites.site_urls import site_name_key, site_url_key
 
 from conftest import async_session_factory
 

@@ -16,8 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import MEDIA_ANALYSIS_TIMEOUT_SECONDS
 from app.models import SourceMediaInfo, _utcnow
-from app.services.parser import is_hls_suffix
-from app.services.stream_accel import (
+from app.services.playback.parser import is_hls_suffix
+from app.services.playback.stream_accel import (
     cache_playlist_text,
     fetch_text,
     get_cached_playlist_text,

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import StreamingResponse
 
 from app.config import settings
-from app.services.listen_manager import listen_manager
+from app.services.operations.listen_manager import listen_manager
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/sse", tags=["sse"])

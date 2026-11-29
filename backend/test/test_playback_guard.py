@@ -1,6 +1,6 @@
 import asyncio
 
-from app.services import playback_guard
+from app.services.playback import playback_guard
 
 
 async def test_playback_guard_releases_on_stop():

@@ -31,7 +31,7 @@ from app.models import (
 from app.schemas import BatchProbeItem, FillVideolistRequest, ProbeSitesBatchRequest
 from app.services.aggregator import acquire_operation_lock, release_operation_lock
 from app.services.crawler import Crawler
-from app.services.fill_status import fill_status_tracker
+from app.services.ingest.fill_status import fill_status_tracker
 from app.services.health import ProbeResult
 from app.services.maintenance import MaintenanceCoordinator
 

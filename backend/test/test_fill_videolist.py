@@ -9,7 +9,7 @@ from app.models import AppConfig, Site, VideoCache, _utcnow
 from app.schemas import FillStatus, FillVideolistRequest
 from app.services.aggregator import acquire_operation_lock, release_operation_lock
 from app.services.crawler import Crawler
-from app.services.fill_status import FillStatusTracker, fill_status_tracker
+from app.services.ingest.fill_status import FillStatusTracker, fill_status_tracker
 from app.services.source_client import SourceChallengeError, SourceHttpError
 
 from conftest import async_session_factory

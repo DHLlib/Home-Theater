@@ -11,8 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.constants import FEATURE_SETTINGS_CACHE_TTL_SECONDS
 from app.db import async_session_factory
 from app.models import AppConfig
-from app.services import playback_guard
-from app.services.playback_enhancement import enhancement_available
+from app.services.playback import playback_guard
+from app.services.playback.playback_enhancement import enhancement_available
 
 DEFAULTS = {
     "media_analysis": True,

@@ -34,13 +34,13 @@ from app.constants import (
 )
 from app.db import async_session_factory
 from app.models import AppConfig, DownloadTask, Site
-from app.services import playback_guard
-from app.services.ad_filter import is_ad_filter_enabled
-from app.services.m3u8_sanitizer import sanitize_m3u8_text
-from app.services.notify_sender import Event, notify_sender
-from app.services.parser import is_hls_suffix
-from app.services.resolver import resolve_share_page
-from app.services.tls import get_ssl_context
+from app.services.playback import playback_guard
+from app.services.downloads.ad_filter import is_ad_filter_enabled
+from app.services.playback.m3u8_sanitizer import sanitize_m3u8_text
+from app.services.shared.notify_sender import Event, notify_sender
+from app.services.playback.parser import is_hls_suffix
+from app.services.playback.resolver import resolve_share_page
+from app.services.shared.tls import get_ssl_context
 
 logger = logging.getLogger(__name__)
 

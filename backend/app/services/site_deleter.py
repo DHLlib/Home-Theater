@@ -29,7 +29,7 @@ from app.services.aggregator import (
     release_operation_lock,
     refresh_aggregated_view,
 )
-from app.services.notify_sender import Event, notify_sender
+from app.services.shared.notify_sender import Event, notify_sender
 
 logger = logging.getLogger(__name__)
 

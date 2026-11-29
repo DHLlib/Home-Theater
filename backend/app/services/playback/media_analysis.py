@@ -16,15 +16,15 @@ from app.constants import (
     MEDIA_METADATA_TTL_SECONDS,
 )
 from app.models import Site, SourceMediaInfo, VideoCache, _utcnow
-from app.services.media_metadata import (
+from app.services.playback.media_metadata import (
     MediaMetadata,
     probe_media_metadata,
     stream_url_hash,
     upsert_media_metadata,
 )
-from app.services.parser import parse_episodes
-from app.services.resolver import resolve_share_page
-from app.services.stream_accel import browser_headers
+from app.services.playback.parser import parse_episodes
+from app.services.playback.resolver import resolve_share_page
+from app.services.playback.stream_accel import browser_headers
 
 
 @dataclass(frozen=True)

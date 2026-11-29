@@ -9,11 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import AppConfig
-from app.services import downloader, feature_settings
-from app.services.ad_filter import is_ad_filter_enabled, set_ad_filter_enabled
-from app.services.playback_enhancement import ENHANCEMENT_ALGORITHM, enhancement_available
-from app.services.stream_accel import ACCEL_LEVELS, ACCEL_LEVEL_LABELS, DEFAULT_LEVEL
-from app.services.stream_settings import get_stream_accel, set_stream_accel
+from app.services import downloader
+from app.services.settings import feature_settings
+from app.services.downloads.ad_filter import is_ad_filter_enabled, set_ad_filter_enabled
+from app.services.playback.playback_enhancement import ENHANCEMENT_ALGORITHM, enhancement_available
+from app.services.playback.stream_accel import ACCEL_LEVELS, ACCEL_LEVEL_LABELS, DEFAULT_LEVEL
+from app.services.settings.stream_settings import get_stream_accel, set_stream_accel
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
