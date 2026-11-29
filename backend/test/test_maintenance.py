@@ -21,9 +21,9 @@ from app.models import (
     SiteProbeLog,
     _utcnow,
 )
-from app.services import maintenance as maintenance_mod
-from app.services import scheduler
-from app.services.maintenance import MaintenanceCoordinator
+from app.services.operations import maintenance as maintenance_mod
+from app.services.operations import scheduler
+from app.services.operations.maintenance import MaintenanceCoordinator
 from conftest import async_session_factory
 
 
@@ -237,11 +237,15 @@ async def test_find_active(coordinator, db_session):
 
 async def test_cooperative_cancel(coordinator, db_session):
     started = asyncio.Event()
+    release = asyncio.Event()
 
     async def handler(ctx):
         started.set()
         while not ctx.cancel_event.is_set():
             await asyncio.sleep(0.01)
+        # 保持运行，确保 cancel() 返回时任务尚未进入终态；
+        # 否则任务可能在 cancel() 写库和读取快照之间完成，测试随机失败。
+        await release.wait()
         return {"state": "done"}  # 正常返回，但 cancel_event 已置位
 
     job = await coordinator.submit("crawl.full", handler)
@@ -253,6 +257,7 @@ async def test_cooperative_cancel(coordinator, db_session):
     # 取消时尚未终态，状态仍是 running
     assert snap["state"] == "running"
 
+    release.set()
     final = await coordinator.wait(job["id"])
     assert final["state"] == "cancelled"
     assert final["cancel_requested"] is True
