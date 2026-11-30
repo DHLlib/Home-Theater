@@ -572,21 +572,43 @@ export default function Ops() {
           </div>
         </div>
 
-        <StatBar
-          stats={statsQuery.data}
-          loading={statsQuery.isLoading}
-          error={statsQuery.isError}
-          onRetry={() => void statsQuery.refetch()}
-        />
-
-        {!statsQuery.isError && (
-          <TrendPanel
-            history={statsQuery.data?.history}
+        <section className="ops-zone" aria-labelledby="ops-overview-title">
+          <div className="ops-zone-head">
+            <h2 className="ops-zone-title" id="ops-overview-title">总览</h2>
+            <span className="ops-zone-meta">采集质量与近 7 天趋势</span>
+          </div>
+          <StatBar
+            stats={statsQuery.data}
             loading={statsQuery.isLoading}
+            error={statsQuery.isError}
+            onRetry={() => void statsQuery.refetch()}
           />
-        )}
 
-        <div className="ops-actions">
+          {!statsQuery.isError && (
+            <TrendPanel
+              history={statsQuery.data?.history}
+              loading={statsQuery.isLoading}
+            />
+          )}
+        </section>
+
+        <section className="ops-zone" aria-labelledby="ops-maintenance-title">
+          <div className="ops-zone-head">
+            <h2 className="ops-zone-title" id="ops-maintenance-title">维护操作</h2>
+            <span className="ops-zone-meta">
+              {activeJobs.length > 0
+                ? `${activeJobs.length} 个活动任务`
+                : "无活动任务"}
+              {overview?.channel
+                ? ` · 通道 ${overview.channel.active}/${overview.channel.limit}`
+                : ""}
+            </span>
+          </div>
+          <div className="ops-maintenance-panel">
+            <div className="ops-ops-subhead">全站任务</div>
+            <div className="ops-actions">
+              <div className="ops-action-group">
+                <span className="ops-action-label">内容维护</span>
           <button
             type="button"
             className="btn btn-primary ops-action-primary"
@@ -619,6 +641,9 @@ export default function Ops() {
                 ? "全量刮削中…"
                 : "全量刮削"}
           </button>
+              </div>
+              <div className="ops-action-group ops-action-group-danger">
+                <span className="ops-action-label">清理</span>
           <button
             type="button"
             className="btn btn-danger"
@@ -650,10 +675,13 @@ export default function Ops() {
               <option value="fast">快速</option>
             </select>
           </div>
-        </div>
+              </div>
+            </div>
 
-        {activeJobs.length > 0 && (
-          <div aria-live="polite">
+            {activeJobs.length > 0 && (
+              <>
+                <div className="ops-ops-subhead">进行中</div>
+                <div aria-live="polite">
             {activeJobs.slice(0, 2).map((job) => {
               const site =
                 job.site_id != null ? statusById.get(job.site_id) : undefined;
@@ -706,16 +734,22 @@ export default function Ops() {
                 +{activeJobs.length - 2} 个任务
               </div>
             )}
+                </div>
+              </>
+            )}
           </div>
-        )}
+        </section>
 
-        <div className="ops-toolbar">
-          <div className="ops-toolbar-left">
-            <span className="ops-toolbar-title">采集站</span>
-            <span className="ops-toolbar-count">
-              {sitesLoading ? "—" : formatNumber(counts.all)}
+        <section className="ops-zone" aria-labelledby="ops-sites-title">
+          <div className="ops-zone-head">
+            <h2 className="ops-zone-title" id="ops-sites-title">采集站</h2>
+            <span className="ops-zone-meta">
+              {sitesLoading ? "—" : `${formatNumber(counts.all)} 个站点`}
             </span>
-            <div className="ops-filters" role="group" aria-label="筛选站点">
+          </div>
+          <div className="ops-toolbar">
+            <div className="ops-toolbar-left">
+              <div className="ops-filters" role="group" aria-label="筛选站点">
               {filterDefinitions.map((definition) => (
                 <button
                   key={definition.key}
@@ -768,6 +802,7 @@ export default function Ops() {
               <RadarIcon />
               批量嗅探
             </button>
+            <span className="ops-tool-divider" aria-hidden="true" />
             <button
               type="button"
               className="ops-tool-btn"
@@ -878,33 +913,7 @@ export default function Ops() {
           </div>
         )}
 
-        {activeJobs.length > 0 && (
-          <div className="ops-queue-summary" aria-label="任务调度摘要">
-            <span className="ops-queue-summary-title">任务调度</span>
-            {overview?.channel && (
-              <span className="ops-queue-summary-item is-active">
-                采集通道 {overview.channel.active}/{overview.channel.limit}
-                {overview.channel.waiting > 0
-                  ? ` · 等待 ${overview.channel.waiting}`
-                  : ""}
-              </span>
-            )}
-            <span className="ops-queue-summary-item is-active">
-              运行中 {activeJobs.filter((job) => job.state === "running").length}
-            </span>
-            <span className="ops-queue-summary-item is-waiting">
-              等待中 {activeJobs.filter((job) => job.state === "waiting").length}
-            </span>
-            <span className="ops-queue-summary-item">
-              排队中 {activeJobs.filter((job) => job.state === "queued").length}
-            </span>
-            {activeJobs.some((job) => job.state === "waiting") && (
-              <span className="ops-queue-summary-hint">
-                资源释放后自动继续，也可在任务记录中取消
-              </span>
-            )}
-          </div>
-        )}
+        </section>
 
         <TaskRecords
           jobs={jobsList}
