@@ -1,71 +1,27 @@
 /* 运维页：行程变更单方向。页面级语义 token，不改动其它路由。 */
 .ops-page {
-  --bg: #10161d;
-  --bg-elevated: #17222d;
-  --bg-surface: #1d2a37;
-  --text-primary: #e8eef4;
-  --text-secondary: #a1b0be;
-  --text-muted: #a1b0be;
-  --border: #31404e;
-  --border-hover: #4b5e70;
-  --border-bright: #63788b;
-  --ops-accent: #78aeeb;
-  --ops-accent-hover: #9bc4f2;
-  --ops-band: #245f9e;
-  --ops-on-band: #ffffff;
-  --ops-on-band-muted: #ffffff;
-  --ops-change: #9bc4f2;
-  --primary: var(--ops-accent);
-  --primary-dim: var(--ops-accent-dim);
-  --success: var(--ops-ok-text);
-  --warning: var(--text-muted);
-  --danger: var(--ops-bad-text);
-  --ops-ok-text: #a1b0be;
-  --ops-ok-dim: rgba(161, 176, 190, 0.10);
-  --ops-bad-text: #e09a96;
-  --ops-bad-dim: rgba(224, 154, 150, 0.12);
-  --ops-danger-text: #e09a96;
-  --ops-warn-text: #a1b0be;
-  --ops-active-text: #9bc4f2;
-  --ops-accent-dim: rgba(120, 174, 235, 0.14);
-  --btn-primary-bg: var(--ops-band);
-  --btn-primary-bg-hover: #3278bd;
-  --btn-primary-fg: #ffffff;
+  /* 不建立页面级配色世界；只把布局内部别名接回全局语义 token。 */
+  --ops-accent: var(--primary);
+  --ops-accent-hover: var(--primary);
+  --ops-accent-dim: var(--primary-dim);
+  --ops-band: var(--bg-elevated);
+  --ops-on-band: var(--text-primary);
+  --ops-on-band-muted: var(--text-secondary);
+  --ops-change: var(--primary);
+  --ops-ok-text: var(--text-secondary);
+  --ops-ok-dim: var(--primary-dim);
+  --ops-bad-text: var(--danger);
+  --ops-bad-dim: var(--danger-dim);
+  --ops-danger-text: var(--danger);
+  --ops-warn-text: var(--warning);
+  --ops-active-text: var(--text-primary);
+  --ops-warn-dim: var(--bg-surface);
   margin: -16px;
   padding: 28px 32px 48px;
   min-height: calc(100vh - 62px);
   background: var(--bg);
   color: var(--text-primary);
   scrollbar-color: var(--border-hover) transparent;
-}
-[data-theme="light"] .ops-page {
-  --bg: #e9edf2;
-  --bg-elevated: #f8fafc;
-  --bg-surface: #edf1f5;
-  --text-primary: #16283c;
-  --text-secondary: #526477;
-  --text-muted: #526477;
-  --border: #c9d2dc;
-  --border-hover: #9daebf;
-  --border-bright: #71879a;
-  --ops-accent: #2b6fd1;
-  --ops-accent-hover: #205fb9;
-  --ops-band: #2b6fd1;
-  --ops-change: #245fa9;
-  --primary: var(--ops-accent);
-  --primary-dim: var(--ops-accent-dim);
-  --success: var(--ops-ok-text);
-  --warning: var(--text-muted);
-  --danger: var(--ops-bad-text);
-  --ops-ok-text: #526477;
-  --ops-ok-dim: rgba(82, 100, 119, 0.08);
-  --ops-bad-text: #b34a4a;
-  --ops-bad-dim: rgba(179, 74, 74, 0.09);
-  --ops-danger-text: #b34a4a;
-  --ops-warn-text: #526477;
-  --ops-active-text: #174f96;
-  --ops-accent-dim: rgba(43, 111, 209, 0.12);
-  --btn-primary-bg-hover: var(--ops-accent-hover);
 }
 .ops-page ::selection {
   background: var(--ops-accent);
@@ -176,9 +132,9 @@
   background: var(--bg-elevated);
 }
 .ops-current.is-active {
-  border-color: var(--ops-band);
-  background: var(--ops-band);
-  color: var(--ops-on-band);
+  border-color: var(--primary);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
 }
 .ops-current-main { min-width: 0; }
 .ops-current-main h2 {
@@ -194,7 +150,7 @@
   font-size: 12px;
   line-height: 1.6;
 }
-.ops-current.is-active .ops-current-main p { color: var(--ops-on-band-muted); }
+.ops-current.is-active .ops-current-main p { color: var(--text-muted); }
 .ops-current-facts {
   display: flex;
   gap: 24px;
@@ -208,7 +164,7 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.ops-current.is-active .ops-current-facts dt { color: var(--ops-on-band-muted); }
+.ops-current.is-active .ops-current-facts dt { color: var(--text-muted); }
 .ops-current-actions {
   display: flex;
   align-items: center;
@@ -226,24 +182,25 @@
   white-space: nowrap;
 }
 .ops-current.is-active .ops-current-state {
-  background: var(--bg-elevated);
+  border: 1px solid var(--primary);
+  background: var(--primary-dim);
   color: var(--text-primary);
 }
 .ops-current-cancel { background: transparent; }
 .ops-current.is-active .ops-current-cancel {
-  border-color: var(--ops-on-band-muted);
-  color: var(--ops-on-band);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
 }
 .ops-current.is-active .ops-current-cancel:hover:not(:disabled) {
-  background: var(--ops-on-band);
-  color: var(--ops-band);
+  background: var(--bg-surface);
+  color: var(--text-primary);
 }
 .ops-current-more {
   min-height: var(--touch-target);
   padding: 0 4px;
   border: 0;
   background: transparent;
-  color: var(--ops-on-band);
+  color: var(--text-primary);
   font-size: 12px;
   text-decoration: underline;
   text-underline-offset: 4px;
@@ -361,7 +318,7 @@
 .ops-site-table th:nth-child(4), .ops-site-table td:nth-child(4) { width: 19%; }
 .ops-site-table th:last-child, .ops-site-table td:last-child { padding-right: 16px; }
 .ops-site-table .is-num { text-align: right; font-variant-numeric: tabular-nums; }
-.ops-site-table .is-attention { color: var(--text-primary); font-weight: 600; }
+.ops-site-table .is-attention { color: var(--warning); font-weight: 600; }
 .ops-site-table .is-error { color: var(--danger); font-weight: 600; }
 .ops-overview-site-link {
   max-width: 100%;
@@ -469,34 +426,9 @@
   .ops-page *, .ops-page *::before, .ops-page *::after { scroll-behavior: auto; }
 }
 
-/* 站点抽屉沿用选中方向的蓝色主操作；抽屉在页面外，需要单独挂载语义色。 */
-.ops-sheet {
-  --btn-primary-bg: #2b6fd1;
-  --btn-primary-bg-hover: #205fb9;
-  --btn-primary-fg: #ffffff;
-  --ops-sheet-accent: #2b6fd1;
-}
-[data-theme="dark"] .ops-sheet {
-  --btn-primary-bg: #245f9e;
-  --btn-primary-bg-hover: #3278bd;
-  --btn-primary-fg: #ffffff;
-  --ops-sheet-accent: #78aeeb;
-}
-.ops-sheet .btn-primary > span,
-.ops-sheet .btn-primary {
-  font-weight: 600;
-}
-.ops-sheet .ops-sheet-h {
-  letter-spacing: 0.04em;
-}
-.ops-sheet .ops-history-row .is-link,
-.ops-sheet .ops-kv a {
-  color: var(--ops-sheet-accent);
-}
-
 .ops-current.is-active .btn:focus-visible,
 .ops-current.is-active .ops-current-more:focus-visible {
-  outline-color: #ffffff;
+  outline-color: var(--primary);
 }
 
 /* 采集站页签：稳定的清单行，不再使用旧卡片墙。 */
@@ -543,7 +475,7 @@
 .ops-manifest td:last-child { padding-right: 16px; }
 .ops-manifest .is-num { text-align: right; font-variant-numeric: tabular-nums; }
 .ops-manifest .is-secondary { color: var(--text-muted); }
-.ops-manifest .is-attention { color: var(--text-primary); font-weight: 600; }
+.ops-manifest .is-attention { color: var(--warning); font-weight: 600; }
 .ops-manifest .is-error { color: var(--ops-bad-text); font-weight: 600; }
 .ops-manifest-site {
   display: flex;
@@ -594,7 +526,7 @@
 .ops-page .ops-state.is-ok,
 .ops-page .ops-task-summary .is-ok {
   color: var(--ops-ok-text);
-  border-color: var(--ops-ok-text);
+  border-color: var(--primary);
 }
 .ops-page .ops-health.is-ok {
   background: var(--ops-ok-dim);
@@ -634,36 +566,11 @@
 }
 .ops-page :focus-visible,
 .ops-sheet :focus-visible {
-  outline-color: var(--ops-accent);
+  outline-color: var(--primary);
 }
-.ops-sheet {
-  --ops-ok-text: #16a34a;
-  --ops-bad-text: #b42318;
-  --ops-danger-text: #b42318;
-  --ops-accent: #2b6fd1;
-}
-[data-theme="dark"] .ops-sheet {
-  --ops-ok-text: #a1b0be;
-  --ops-ok-dim: rgba(161, 176, 190, 0.10);
-  --ops-bad-text: #e09a96;
-  --ops-bad-dim: rgba(224, 154, 150, 0.12);
-  --ops-danger-text: #e09a96;
-  --ops-warn-text: #a1b0be;
-  --ops-active-text: #9bc4f2;
-  --ops-accent-dim: rgba(120, 174, 235, 0.14);
-  --ops-accent: #78aeeb;
-}
-.ops-sheet .ops-state.is-ok { color: var(--ops-ok-text); }
-.ops-sheet .ops-state.is-bad { color: var(--ops-bad-text); }
-
 .ops-page .ops-log-table .is-new,
 .ops-page .ops-log-nums .is-new {
-  color: var(--ops-active-text);
-}
-
-.ops-page .ops-log-table .is-new,
-.ops-page .ops-log-nums .is-new {
-  color: var(--ops-active-text);
+  color: var(--ops-accent);
 }
 
 
@@ -724,85 +631,3 @@
 
 .ops-page .ops-stat-item.is-danger .ops-stat-value { color: var(--ops-danger-text); }
 .ops-page .ops-stat-item.is-warn .ops-stat-value { color: var(--ops-warn-text); }
-
-/* 抽屉不在 .ops-page 作用域内，需要独立覆盖。 */
-.ops-sheet {
-  --ops-ok-text: #0b5f2e;
-  --ops-ok-dim: rgba(11, 95, 46, 0.10);
-  --ops-bad-text: #a51d1d;
-  --ops-bad-dim: rgba(165, 29, 29, 0.09);
-  --ops-active-text: #174f96;
-  --ops-accent-dim: rgba(43, 111, 209, 0.12);
-}
-[data-theme="dark"] .ops-sheet {
-  --ops-ok-text: #4ade80;
-  --ops-ok-dim: rgba(74, 222, 128, 0.14);
-  --ops-bad-text: #f87171;
-  --ops-bad-dim: rgba(248, 113, 113, 0.12);
-  --ops-active-text: #9bc4f2;
-  --ops-accent-dim: rgba(120, 174, 235, 0.14);
-}
-.ops-sheet .ops-health.is-ok,
-.ops-sheet .ops-kv-v.is-ok,
-.ops-sheet .ops-state.is-ok {
-  color: var(--ops-ok-text);
-  border-color: var(--ops-ok-text);
-}
-.ops-sheet .ops-health.is-ok { background: var(--ops-ok-dim); }
-.ops-sheet .ops-health.is-bad,
-.ops-sheet .ops-kv-v.is-bad,
-.ops-sheet .ops-state.is-bad {
-  color: var(--ops-bad-text);
-  border-color: var(--ops-bad-text);
-}
-.ops-sheet .ops-health.is-bad { background: var(--ops-bad-dim); }
-.ops-sheet .ops-state.is-active {
-  color: var(--ops-active-text);
-  border-color: var(--ops-accent);
-  background: var(--ops-accent-dim);
-}
-
-
-/* Ops 行程变更单的深墨蓝顶栏；仅在 /ops 路由加 is-ops。 */
-[data-theme="light"] .top-nav.is-ops {
-  background: #16283c;
-  border-bottom-color: #16283c;
-  color: #f8fafc;
-}
-[data-theme="light"] .top-nav.is-ops .nav-brand {
-  color: #f8fafc;
-}
-[data-theme="light"] .top-nav.is-ops .nav-link {
-  color: #cbd6e2;
-}
-[data-theme="light"] .top-nav.is-ops .nav-link:hover {
-  background: #243b53;
-  color: #ffffff;
-}
-[data-theme="light"] .top-nav.is-ops .nav-link.is-active {
-  background: #f8fafc;
-  color: #16283c;
-}
-[data-theme="light"] .top-nav.is-ops .nav-search {
-  background: #243b53;
-  border-color: #3b5068;
-}
-[data-theme="light"] .top-nav.is-ops .nav-search-input,
-[data-theme="light"] .top-nav.is-ops .nav-search-input::placeholder {
-  color: #f8fafc;
-}
-[data-theme="light"] .top-nav.is-ops .nav-search-input::placeholder {
-  color: #cbd6e2;
-}
-[data-theme="light"] .top-nav.is-ops .nav-search-icon {
-  color: #cbd6e2;
-}
-[data-theme="light"] .top-nav.is-ops .nav-icon-btn {
-  border-color: #3b5068;
-  color: #f8fafc;
-  background: transparent;
-}
-[data-theme="light"] .top-nav.is-ops .nav-icon-btn:hover {
-  background: #243b53;
-  border-color: #5b7188;
-}

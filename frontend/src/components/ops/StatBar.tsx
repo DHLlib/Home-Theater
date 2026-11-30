@@ -40,7 +40,7 @@ export default function StatBar({ stats, loading, error, onRetry }: StatBarProps
       key: "pending",
       label: "待补全",
       value: stats.pending_detail ?? stats.without_detail,
-      tone: "",
+      tone: (stats.pending_detail ?? stats.without_detail) > 0 ? "is-warn" : "",
     },
     {
       key: "upstream",

@@ -71,9 +71,7 @@ export default function DesktopLayout() {
     <div>
       {!isPlayer && (
         <nav
-          className={`top-nav${isNavVisible ? "" : " hidden"}${
-            location.pathname === "/ops" ? " is-ops" : ""
-          }`}
+          className={`top-nav${isNavVisible ? "" : " hidden"}`}
           aria-label="顶部导航"
         >
         <div className="top-nav-left">
