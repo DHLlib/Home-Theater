@@ -331,9 +331,9 @@ export default function Ops() {
   };
   const askCleanup = () => {
     askConfirm({
-      title: "清除失效资源",
+      title: "清理失效资源",
       message:
-        "确定要清除失效资源吗？会后台扫完全部站点的缓存，连续两轮都没被资源站返回的条目才会删除，整个过程可能需要约 1 小时。",
+        "确定要清理失效资源吗？会后台扫完全部站点的缓存，连续两轮都没被资源站返回的条目才会删除，整个过程可能需要约 1 小时。",
       confirmText: "开始清理",
       danger: true,
       onConfirm: () =>
@@ -622,7 +622,7 @@ export default function Ops() {
               ? "全站补全等待中…"
               : fillActive || startingKind === "detail.fill"
                 ? "全站补全中…"
-                : "全站补全 videolist"}
+                : "全站补全"}
           </button>
           <button
             type="button"
@@ -657,7 +657,7 @@ export default function Ops() {
           >
             {cleanupActive || startingKind === "cache.cleanup"
               ? "清理进行中…"
-              : "清除失效资源"}
+              : "清理失效资源"}
           </button>
           <div className="ops-speed">
             <span>清理速度</span>
@@ -810,7 +810,7 @@ export default function Ops() {
               onClick={() => fileInputRef.current?.click()}
             >
               <UploadIcon />
-              导入
+              导入站点
             </button>
             <button
               type="button"
@@ -819,7 +819,7 @@ export default function Ops() {
               onClick={handleExport}
             >
               <DownloadIcon />
-              导出
+              导出站点
             </button>
             <button
               type="button"

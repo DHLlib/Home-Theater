@@ -123,18 +123,18 @@
 }
 
 .dc-btn {
-  height: var(--touch-target);
-  padding: 0 18px;
+  height: var(--control-height);
+  padding: 0 var(--control-padding-x);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-hover);
+  gap: var(--control-gap);
+  border-radius: var(--control-radius);
+  border: var(--control-border);
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--control-font-size);
   font-weight: 500;
   cursor: pointer;
   transition: background var(--transition-fast), border-color var(--transition-fast);

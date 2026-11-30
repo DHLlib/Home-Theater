@@ -60,6 +60,13 @@
      视觉尺寸必须更小的（如海报角上的删除钮）用伪元素外扩可点区域，
      不要靠缩小图标去凑。 */
   --touch-target: 44px;
+  /* 操作按钮唯一基准：高度 / 横向内边距 / 圆角 / 描边 / 字号 / 图文间距 */
+  --control-height: var(--touch-target);
+  --control-padding-x: 16px;
+  --control-radius: var(--radius-sm);
+  --control-border: 1px solid var(--border-hover);
+  --control-font-size: 13px;
+  --control-gap: 6px;
   /* 30px 视觉圆钮外扩到 44 的负内缩量：-(44-30)/2 */
   --hit-spread-sm: -7px;
 
@@ -288,23 +295,33 @@ textarea,
 
 /* === 按钮系统（简约线条风格） === */
 .btn {
-  padding: 8px 16px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-hover);
+  height: var(--control-height);
+  min-height: var(--control-height);
+  padding: 0 var(--control-padding-x);
+  border-radius: var(--control-radius);
+  border: var(--control-border);
   background: var(--btn-bg);
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--control-font-size);
   font-weight: 500;
+  line-height: 1;
   letter-spacing: 0.02em;
-  min-height: var(--touch-target);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--control-gap);
   appearance: none;
   -webkit-appearance: none;
-  transition: all var(--transition-fast);
+  transition:
+    background var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    opacity var(--transition-fast);
+}
+
+.btn:active:not(:disabled) {
+  background: var(--bg-surface);
 }
 
 @media (hover: hover) {
@@ -319,6 +336,10 @@ textarea,
   border-color: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
   font-weight: 600;
+}
+
+.btn-primary:active:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
 }
 
 @media (hover: hover) {
@@ -1103,21 +1124,26 @@ textarea:focus {
 /* === 全部视频排序切换（分段控件） === */
 .sort-toggle-group {
   display: inline-flex;
-  align-items: center;
+  align-items: stretch;
   gap: 2px;
-  padding: 3px;
+  height: var(--control-height);
+  padding: 0;
   border-radius: var(--radius-pill);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
+  overflow: hidden;
 }
 
 .sort-toggle {
-  padding: 5px 13px;
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 var(--control-padding-x);
   border-radius: var(--radius-pill);
   border: 0;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--control-font-size);
   font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
@@ -1199,12 +1225,15 @@ textarea:focus {
 }
 
 .category-pill {
-  padding: 6px 16px;
+  display: inline-flex;
+  align-items: center;
+  height: var(--control-height);
+  padding: 0 var(--control-padding-x);
   border-radius: var(--radius-pill);
-  border: 1px solid transparent;
+  border: 1px solid var(--border);
   background: var(--bg-elevated);
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--control-font-size);
   font-weight: 500;
   letter-spacing: 0.04em;
   transition: all var(--transition-fast);
