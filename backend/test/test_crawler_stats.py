@@ -17,7 +17,13 @@ async def test_stats_separate_disabled_legacy(db_session):
             VideoCache(site_id=1, original_id="a1", title="A1", has_detail=True),
             VideoCache(site_id=1, original_id="a2", title="A2", has_detail=True),
             VideoCache(site_id=1, original_id="a3", title="A3", has_detail=False),
-            VideoCache(site_id=1, original_id="a4", title="A4", has_detail=False),
+            VideoCache(
+                site_id=1,
+                original_id="a4",
+                title="A4",
+                has_detail=False,
+                detail_error="上游未返回详情或请求失败",
+            ),
             VideoCache(site_id=2, original_id="b1", title="B1", has_detail=False),
             VideoCache(site_id=2, original_id="b2", title="B2", has_detail=False),
             VideoCache(site_id=2, original_id="b3", title="B3", has_detail=False),
@@ -37,9 +43,13 @@ async def test_stats_separate_disabled_legacy(db_session):
     assert stats["total"] == 7
     assert stats["with_detail"] == 2
     assert stats["without_detail"] == 2
+    assert stats["pending_detail"] == 1
+    assert stats["upstream_failed"] == 1
     assert stats["disabled_without_detail"] == 3
     by_id = {item["site_id"]: item for item in stats["by_site"]}
     assert by_id[1]["enabled"] is True
     assert by_id[1]["without_detail"] == 2
+    assert by_id[1]["pending_detail"] == 1
+    assert by_id[1]["upstream_failed"] == 1
     assert by_id[2]["enabled"] is False
     assert by_id[2]["without_detail"] == 3

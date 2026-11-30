@@ -432,6 +432,10 @@ class VideoCache(Base):
     remarks: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     play_from: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     has_detail: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # 最近一次补全尝试的失败原因；仅 has_detail=False 时有意义。
+    # 用于把“上游失败”和“尚未补全”分开统计。
+    detail_error: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    detail_failed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     search_vector: Mapped[Optional[TSVECTOR]] = mapped_column(TSVECTOR, nullable=True)
 
 

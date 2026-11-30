@@ -229,6 +229,7 @@ class FillFetchOutcome:
     """补全单批抓取的汇总：详情、失败条数与站点级阻断原因。"""
     details: list[dict] = field(default_factory=list)
     failed: int = 0
+    failed_ids: set[str] = field(default_factory=set)
     blocked_error: str | None = None
 
 
@@ -294,10 +295,12 @@ async def fetch_fill_details(
                     return outcome
                 logger.warning("批量 videolist 站点 %s 失败: %s", site.name, exc)
                 outcome.failed += len(sub_batch)
+                outcome.failed_ids.update(ids)
                 break
             except Exception as exc:
                 logger.warning("批量 videolist 站点 %s 失败: %s", site.name, exc)
                 outcome.failed += len(sub_batch)
+                outcome.failed_ids.update(ids)
                 break
 
         if details is None:
@@ -309,5 +312,11 @@ async def fetch_fill_details(
         outcome.details.extend(matched.entries)
         # 请求成功但站点没返回这条：尝试过却没补上，记 failed
         outcome.failed += matched.missing
+        returned_ids = {str(item.get("original_id", "")) for item in details}
+        outcome.failed_ids.update(
+            str(entry["original_id"])
+            for entry in sub_batch
+            if str(entry["original_id"]) not in returned_ids
+        )
 
     return outcome

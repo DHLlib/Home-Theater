@@ -27,7 +27,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import (
@@ -996,6 +996,20 @@ class Crawler:
                     await self._batch_upsert_detail_fields(db, outcome.details)
                 )
             filled = len(outcome.details)
+
+        if outcome.failed_ids:
+            error = (outcome.blocked_error or "上游未返回详情或请求失败")[:200]
+            async with self._db_factory() as db:
+                await db.execute(
+                    update(VideoCache)
+                    .where(
+                        VideoCache.site_id == site.id,
+                        VideoCache.original_id.in_(outcome.failed_ids),
+                        VideoCache.has_detail.is_(False),
+                    )
+                    .values(detail_error=error, detail_failed_at=_utcnow())
+                )
+                await db.commit()
 
         return FillChunkResult(
             affected=affected,

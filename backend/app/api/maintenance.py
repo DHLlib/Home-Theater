@@ -295,8 +295,12 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
         stats = stats_by_site.get(site.id, {})
         sched = schedule_sites.get(str(site.id), {})
         raw_missing = int(stats.get("without_detail", 0))
-        # 禁用站点的遗留数据不进入“待补全”，单独展示为禁用遗留。
+        raw_pending = int(stats.get("pending_detail", raw_missing))
+        raw_failed = int(stats.get("upstream_failed", 0))
+        # 禁用站点的遗留数据不进入“待补全/上游失败”，单独展示为禁用遗留。
         without_detail = raw_missing if site.enabled else 0
+        pending_detail = raw_pending if site.enabled else 0
+        upstream_failed = raw_failed if site.enabled else 0
         disabled_without_detail = 0 if site.enabled else raw_missing
 
         site_statuses.append(
@@ -309,6 +313,8 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
                 total=int(stats.get("count", 0)),
                 with_detail=int(stats.get("with_detail", 0)),
                 without_detail=without_detail,
+                pending_detail=pending_detail,
+                upstream_failed=upstream_failed,
                 disabled_without_detail=disabled_without_detail,
                 next_check_at=min(
                     (

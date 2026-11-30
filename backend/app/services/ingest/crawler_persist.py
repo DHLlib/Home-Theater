@@ -239,6 +239,8 @@ async def batch_upsert_detail_fields(
                     "director": stmt.excluded.director,
                     "play_url_raw": stmt.excluded.play_url_raw,
                     "has_detail": stmt.excluded.has_detail,
+                    "detail_error": None,
+                    "detail_failed_at": None,
                     # 保留 list 阶段分类信息（videolist 不返回 type_id）
                     "type_id": stmt.excluded.type_id,
                     "type_name": stmt.excluded.type_name,

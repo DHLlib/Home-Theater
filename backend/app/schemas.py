@@ -376,6 +376,8 @@ class SiteStat(BaseModel):
     count: int
     with_detail: int
     without_detail: int
+    pending_detail: int = 0
+    upstream_failed: int = 0
 
 
 class HistoryPoint(BaseModel):
@@ -390,6 +392,8 @@ class CrawlerStatsResponse(BaseModel):
     by_site: list[SiteStat]
     with_detail: int
     without_detail: int
+    pending_detail: int = 0
+    upstream_failed: int = 0
     disabled_without_detail: int = 0
     aggregated_count: int
     last_updated_at: str | None = None
@@ -501,6 +505,8 @@ class SiteMaintenanceStatus(BaseModel):
     total: int = 0
     with_detail: int = 0
     without_detail: int = 0
+    pending_detail: int = 0
+    upstream_failed: int = 0
     disabled_without_detail: int = 0
     next_check_at: str | None = None
     last_check_status: str | None = None

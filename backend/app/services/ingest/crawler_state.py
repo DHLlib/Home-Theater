@@ -176,6 +176,16 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
                 func.sum(case((VideoCache.has_detail.is_(True), 1), else_=0)).label(
                     "detail_cnt"
                 ),
+                func.sum(
+                    case(
+                        (
+                            (VideoCache.has_detail.is_(False))
+                            & (VideoCache.detail_error.isnot(None)),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ).label("failed_cnt"),
             )
             .group_by(VideoCache.site_id)
         )
@@ -189,17 +199,24 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
             )
             site_map = {sid: (name, bool(enabled)) for sid, name, enabled in sites_result.all()}
 
-        by_site = [
-            {
-                "site_id": r.site_id,
-                "site_name": site_map.get(r.site_id, (f"站点 {r.site_id}", False))[0],
-                "enabled": site_map.get(r.site_id, (None, False))[1],
-                "count": r.cnt,
-                "with_detail": int(r.detail_cnt or 0),
-                "without_detail": r.cnt - int(r.detail_cnt or 0),
-            }
-            for r in site_rows
-        ]
+        by_site = []
+        for r in site_rows:
+            missing = r.cnt - int(r.detail_cnt or 0)
+            failed = min(missing, int(r.failed_cnt or 0))
+            by_site.append(
+                {
+                    "site_id": r.site_id,
+                    "site_name": site_map.get(
+                        r.site_id, (f"站点 {r.site_id}", False)
+                    )[0],
+                    "enabled": site_map.get(r.site_id, (None, False))[1],
+                    "count": r.cnt,
+                    "with_detail": int(r.detail_cnt or 0),
+                    "without_detail": missing,
+                    "pending_detail": missing - failed,
+                    "upstream_failed": failed,
+                }
+            )
 
         # 全局统计
         global_result = await db.execute(
@@ -228,12 +245,18 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
             int(item["without_detail"]) for item in by_site if not item["enabled"]
         )
         without_detail = max(0, without_detail_all - disabled_without_detail)
+        upstream_failed = sum(
+            int(item["upstream_failed"]) for item in by_site if item["enabled"]
+        )
+        pending_detail = max(0, without_detail - upstream_failed)
 
         stats = {
             "total": total,
             "by_site": by_site,
             "with_detail": with_detail,
             "without_detail": without_detail,
+            "pending_detail": pending_detail,
+            "upstream_failed": upstream_failed,
             "disabled_without_detail": disabled_without_detail,
             "aggregated_count": aggregated_count,
             "last_updated_at": global_row.last_updated,

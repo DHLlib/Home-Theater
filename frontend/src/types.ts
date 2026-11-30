@@ -327,6 +327,8 @@ export interface SiteStat {
   count: number;
   with_detail: number;
   without_detail: number;
+  pending_detail?: number;
+  upstream_failed?: number;
 }
 
 export interface HistoryPoint {
@@ -340,6 +342,8 @@ export interface CrawlerStatsResponse {
   by_site: SiteStat[];
   with_detail: number;
   without_detail: number;
+  pending_detail?: number;
+  upstream_failed?: number;
   disabled_without_detail?: number;
   aggregated_count: number;
   last_updated_at: string | null;
@@ -618,6 +622,8 @@ export interface SiteMaintenanceStatus {
   total: number;
   with_detail: number;
   without_detail: number;
+  pending_detail?: number;
+  upstream_failed?: number;
   disabled_without_detail?: number;
   next_check_at: string | null;
   last_check_status: string | null;

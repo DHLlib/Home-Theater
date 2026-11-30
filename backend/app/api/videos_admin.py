@@ -233,6 +233,11 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
                     count=s["count"],
                     with_detail=s["with_detail"],
                     without_detail=s.get("without_detail", s["count"] - s["with_detail"]),
+                    pending_detail=s.get(
+                        "pending_detail",
+                        s.get("without_detail", s["count"] - s["with_detail"]),
+                    ),
+                    upstream_failed=s.get("upstream_failed", 0),
                 )
                 for s in by_site_raw
             ]
@@ -266,6 +271,8 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
                 without_detail=data.get(
                     "without_detail", data.get("total", 0) - data.get("with_detail", 0)
                 ),
+                pending_detail=data.get("pending_detail", data.get("without_detail", 0)),
+                upstream_failed=data.get("upstream_failed", 0),
                 disabled_without_detail=data.get("disabled_without_detail", 0),
                 aggregated_count=aggregated_count,
                 last_updated_at=data.get("last_updated_at"),
@@ -285,6 +292,16 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
             func.sum(case((VideoCache.has_detail.is_(True), 1), else_=0)).label(
                 "detail_cnt"
             ),
+            func.sum(
+                case(
+                    (
+                        (VideoCache.has_detail.is_(False))
+                        & (VideoCache.detail_error.isnot(None)),
+                        1,
+                    ),
+                    else_=0,
+                )
+            ).label("failed_cnt"),
         )
         .group_by(VideoCache.site_id)
     )
@@ -306,6 +323,13 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
             count=r.cnt,
             with_detail=int(r.detail_cnt or 0),
             without_detail=r.cnt - int(r.detail_cnt or 0),
+            pending_detail=max(
+                0,
+                (r.cnt - int(r.detail_cnt or 0)) - int(r.failed_cnt or 0),
+            ),
+            upstream_failed=min(
+                r.cnt - int(r.detail_cnt or 0), int(r.failed_cnt or 0)
+            ),
         )
         for r in site_rows
     ]
@@ -329,6 +353,10 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
         item.without_detail for item in by_site if not item.enabled
     )
     without_detail = max(0, (total - with_detail) - disabled_without_detail)
+    upstream_failed = sum(
+        item.upstream_failed for item in by_site if item.enabled
+    )
+    pending_detail = max(0, without_detail - upstream_failed)
 
     # fallback 时也尝试读取历史数据
     history_result = await db.execute(
@@ -352,6 +380,8 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
         by_site=by_site,
         with_detail=with_detail,
         without_detail=without_detail,
+        pending_detail=pending_detail,
+        upstream_failed=upstream_failed,
         disabled_without_detail=disabled_without_detail,
         aggregated_count=aggregated_count,
         last_updated_at=global_row.last_updated,

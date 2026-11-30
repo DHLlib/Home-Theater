@@ -436,6 +436,31 @@ async def _ensure_aggregate_category_column() -> None:
         log.warning(f"初始化视频级分类失败: {exc}")
 
 
+async def _ensure_video_cache_detail_failure_columns() -> None:
+    """补齐 video_cache 的补全失败标记列（create_all 不会给旧表加列）。"""
+    from sqlalchemy import text
+
+    from app.db import engine
+
+    log = logging.getLogger(__name__)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "ALTER TABLE video_cache "
+                    "ADD COLUMN IF NOT EXISTS detail_error VARCHAR(200)"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE video_cache "
+                    "ADD COLUMN IF NOT EXISTS detail_failed_at TIMESTAMP"
+                )
+            )
+    except Exception as exc:
+        log.warning(f"初始化补全失败列失败: {exc}")
+
+
 async def _ensure_recommended_video_id_column() -> None:
     """给 recommended_videos 增加 aggregated_video_id 列并回填（幂等）。
 
@@ -518,6 +543,7 @@ async def lifespan(app: FastAPI):
     await _ensure_progress_unique_index()
     await _reset_legacy_category_data()
     await _ensure_aggregate_category_column()
+    await _ensure_video_cache_detail_failure_columns()
     await _ensure_recommended_video_id_column()
     await _ensure_pg_trgm_indexes()
     async with async_session_factory() as db:

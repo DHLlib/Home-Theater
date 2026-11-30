@@ -25,7 +25,7 @@ export default function StatBar({ stats, loading, error, onRetry }: StatBarProps
   if (loading || !stats) {
     return (
       <section className="ops-stat-strip" aria-busy="true" aria-label="数据概览">
-        {[0, 1, 2, 3].map((i) => (
+        {[0, 1, 2, 3, 4].map((i) => (
           <div className="ops-stat-cell" key={i}>
             <div className="ops-skeleton ops-skeleton-line" style={{ width: 52 }} />
             <div
@@ -37,35 +37,44 @@ export default function StatBar({ stats, loading, error, onRetry }: StatBarProps
       </section>
     );
   }
-  const danger = stats.without_detail > 0;
+  const pending = stats.pending_detail ?? stats.without_detail;
+  const upstream = stats.upstream_failed ?? 0;
   const disabledMissing = stats.disabled_without_detail ?? 0;
   return (
-    <section className="ops-stat-strip" aria-label="数据概览">
-      <div className="ops-stat-cell">
-        <span className="ops-stat-label">已收录</span>
-        <span className="ops-stat-value">{formatNumber(stats.total)}</span>
-      </div>
-      <div className="ops-stat-cell">
-        <span className="ops-stat-label">已补全</span>
-        <span className="ops-stat-value">{formatNumber(stats.with_detail)}</span>
-      </div>
-      <div className="ops-stat-cell">
-        <span className="ops-stat-label">未补全</span>
-        <span className={`ops-stat-value${danger ? " is-danger" : ""}`}>
-          {formatNumber(stats.without_detail)}
-        </span>
-        {disabledMissing > 0 && (
-          <span className="ops-stat-note">
-            禁用遗留 {formatNumber(disabledMissing)}
+    <>
+      <section className="ops-stat-strip" aria-label="数据概览">
+        <div className="ops-stat-cell">
+          <span className="ops-stat-label">已收录</span>
+          <span className="ops-stat-value">{formatNumber(stats.total)}</span>
+        </div>
+        <div className="ops-stat-cell">
+          <span className="ops-stat-label">已补全</span>
+          <span className="ops-stat-value">{formatNumber(stats.with_detail)}</span>
+        </div>
+        <div className="ops-stat-cell">
+          <span className="ops-stat-label">待补全</span>
+          <span className={`ops-stat-value${pending > 0 ? " is-danger" : ""}`}>
+            {formatNumber(pending)}
           </span>
-        )}
-      </div>
-      <div className="ops-stat-cell">
-        <span className="ops-stat-label">已聚合</span>
-        <span className="ops-stat-value">
-          {formatNumber(stats.aggregated_count)}
-        </span>
-      </div>
-    </section>
+        </div>
+        <div className="ops-stat-cell">
+          <span className="ops-stat-label">上游失败</span>
+          <span className={`ops-stat-value${upstream > 0 ? " is-warn" : ""}`}>
+            {formatNumber(upstream)}
+          </span>
+        </div>
+        <div className="ops-stat-cell">
+          <span className="ops-stat-label">已聚合</span>
+          <span className="ops-stat-value">
+            {formatNumber(stats.aggregated_count)}
+          </span>
+        </div>
+      </section>
+      {disabledMissing > 0 && (
+        <div className="ops-stat-footnote">
+          禁用站点遗留 {formatNumber(disabledMissing)} 条，不参与补全
+        </div>
+      )}
+    </>
   );
 }
