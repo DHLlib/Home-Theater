@@ -40,13 +40,13 @@ export default function StatBar({ stats, loading, error, onRetry }: StatBarProps
       key: "pending",
       label: "待补全",
       value: stats.pending_detail ?? stats.without_detail,
-      tone: (stats.pending_detail ?? stats.without_detail) > 0 ? "is-danger" : "",
+      tone: "",
     },
     {
       key: "upstream",
       label: "上游失败",
       value: stats.upstream_failed ?? 0,
-      tone: (stats.upstream_failed ?? 0) > 0 ? "is-warn" : "",
+      tone: (stats.upstream_failed ?? 0) > 0 ? "is-danger" : "",
     },
     { key: "aggregated", label: "已聚合", value: stats.aggregated_count, tone: "" },
     {

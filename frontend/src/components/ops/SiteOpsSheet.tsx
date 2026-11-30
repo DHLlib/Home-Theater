@@ -335,10 +335,7 @@ export default function SiteOpsSheet({
               </div>
               <div>
                 <span className="ops-data-k">未补全</span>
-                <span
-                  className="ops-data-v"
-                  style={pending > 0 ? { color: "var(--danger)" } : undefined}
-                >
+                <span className="ops-data-v">
                   {formatNumber(pending)}
                 </span>
               </div>

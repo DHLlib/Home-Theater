@@ -15,12 +15,17 @@
   --ops-on-band: #ffffff;
   --ops-on-band-muted: #ffffff;
   --ops-change: #9bc4f2;
-  --ops-ok-text: #4ade80;
-  --ops-ok-dim: rgba(74, 222, 128, 0.14);
-  --ops-bad-text: #f87171;
-  --ops-bad-dim: rgba(248, 113, 113, 0.12);
-  --ops-danger-text: #f87171;
-  --ops-warn-text: #fbbf24;
+  --primary: var(--ops-accent);
+  --primary-dim: var(--ops-accent-dim);
+  --success: var(--ops-ok-text);
+  --warning: var(--text-muted);
+  --danger: var(--ops-bad-text);
+  --ops-ok-text: #a1b0be;
+  --ops-ok-dim: rgba(161, 176, 190, 0.10);
+  --ops-bad-text: #e09a96;
+  --ops-bad-dim: rgba(224, 154, 150, 0.12);
+  --ops-danger-text: #e09a96;
+  --ops-warn-text: #a1b0be;
   --ops-active-text: #9bc4f2;
   --ops-accent-dim: rgba(120, 174, 235, 0.14);
   --btn-primary-bg: var(--ops-band);
@@ -47,12 +52,17 @@
   --ops-accent-hover: #205fb9;
   --ops-band: #2b6fd1;
   --ops-change: #245fa9;
-  --ops-ok-text: #0b5f2e;
-  --ops-ok-dim: rgba(11, 95, 46, 0.10);
-  --ops-bad-text: #a51d1d;
-  --ops-bad-dim: rgba(165, 29, 29, 0.09);
-  --ops-danger-text: #a51d1d;
-  --ops-warn-text: #8a4a08;
+  --primary: var(--ops-accent);
+  --primary-dim: var(--ops-accent-dim);
+  --success: var(--ops-ok-text);
+  --warning: var(--text-muted);
+  --danger: var(--ops-bad-text);
+  --ops-ok-text: #526477;
+  --ops-ok-dim: rgba(82, 100, 119, 0.08);
+  --ops-bad-text: #b34a4a;
+  --ops-bad-dim: rgba(179, 74, 74, 0.09);
+  --ops-danger-text: #b34a4a;
+  --ops-warn-text: #526477;
   --ops-active-text: #174f96;
   --ops-accent-dim: rgba(43, 111, 209, 0.12);
   --btn-primary-bg-hover: var(--ops-accent-hover);
@@ -84,8 +94,11 @@
 .ops-stat-line {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  margin-top: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: var(--bg-elevated);
 }
 .ops-stat-item {
   min-width: 0;
@@ -348,7 +361,7 @@
 .ops-site-table th:nth-child(4), .ops-site-table td:nth-child(4) { width: 19%; }
 .ops-site-table th:last-child, .ops-site-table td:last-child { padding-right: 16px; }
 .ops-site-table .is-num { text-align: right; font-variant-numeric: tabular-nums; }
-.ops-site-table .is-attention { color: var(--warning); font-weight: 600; }
+.ops-site-table .is-attention { color: var(--text-primary); font-weight: 600; }
 .ops-site-table .is-error { color: var(--danger); font-weight: 600; }
 .ops-overview-site-link {
   max-width: 100%;
@@ -530,7 +543,7 @@
 .ops-manifest td:last-child { padding-right: 16px; }
 .ops-manifest .is-num { text-align: right; font-variant-numeric: tabular-nums; }
 .ops-manifest .is-secondary { color: var(--text-muted); }
-.ops-manifest .is-attention { color: var(--warning); font-weight: 600; }
+.ops-manifest .is-attention { color: var(--text-primary); font-weight: 600; }
 .ops-manifest .is-error { color: var(--ops-bad-text); font-weight: 600; }
 .ops-manifest-site {
   display: flex;
@@ -630,12 +643,12 @@
   --ops-accent: #2b6fd1;
 }
 [data-theme="dark"] .ops-sheet {
-  --ops-ok-text: #4ade80;
-  --ops-ok-dim: rgba(74, 222, 128, 0.14);
-  --ops-bad-text: #f87171;
-  --ops-bad-dim: rgba(248, 113, 113, 0.12);
-  --ops-danger-text: #f87171;
-  --ops-warn-text: #fbbf24;
+  --ops-ok-text: #a1b0be;
+  --ops-ok-dim: rgba(161, 176, 190, 0.10);
+  --ops-bad-text: #e09a96;
+  --ops-bad-dim: rgba(224, 154, 150, 0.12);
+  --ops-danger-text: #e09a96;
+  --ops-warn-text: #a1b0be;
   --ops-active-text: #9bc4f2;
   --ops-accent-dim: rgba(120, 174, 235, 0.14);
   --ops-accent: #78aeeb;
@@ -645,12 +658,12 @@
 
 .ops-page .ops-log-table .is-new,
 .ops-page .ops-log-nums .is-new {
-  color: var(--ops-ok-text);
+  color: var(--ops-active-text);
 }
 
 .ops-page .ops-log-table .is-new,
 .ops-page .ops-log-nums .is-new {
-  color: var(--ops-ok-text);
+  color: var(--ops-active-text);
 }
 
 
@@ -747,4 +760,49 @@
   color: var(--ops-active-text);
   border-color: var(--ops-accent);
   background: var(--ops-accent-dim);
+}
+
+
+/* Ops 行程变更单的深墨蓝顶栏；仅在 /ops 路由加 is-ops。 */
+[data-theme="light"] .top-nav.is-ops {
+  background: #16283c;
+  border-bottom-color: #16283c;
+  color: #f8fafc;
+}
+[data-theme="light"] .top-nav.is-ops .nav-brand {
+  color: #f8fafc;
+}
+[data-theme="light"] .top-nav.is-ops .nav-link {
+  color: #cbd6e2;
+}
+[data-theme="light"] .top-nav.is-ops .nav-link:hover {
+  background: #243b53;
+  color: #ffffff;
+}
+[data-theme="light"] .top-nav.is-ops .nav-link.is-active {
+  background: #f8fafc;
+  color: #16283c;
+}
+[data-theme="light"] .top-nav.is-ops .nav-search {
+  background: #243b53;
+  border-color: #3b5068;
+}
+[data-theme="light"] .top-nav.is-ops .nav-search-input,
+[data-theme="light"] .top-nav.is-ops .nav-search-input::placeholder {
+  color: #f8fafc;
+}
+[data-theme="light"] .top-nav.is-ops .nav-search-input::placeholder {
+  color: #cbd6e2;
+}
+[data-theme="light"] .top-nav.is-ops .nav-search-icon {
+  color: #cbd6e2;
+}
+[data-theme="light"] .top-nav.is-ops .nav-icon-btn {
+  border-color: #3b5068;
+  color: #f8fafc;
+  background: transparent;
+}
+[data-theme="light"] .top-nav.is-ops .nav-icon-btn:hover {
+  background: #243b53;
+  border-color: #5b7188;
 }
