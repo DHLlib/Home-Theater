@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -69,6 +70,11 @@ import type {
 } from "../types";
 
 type Speed = "eco" | "normal" | "fast";
+const SPEED_OPTIONS: { value: Speed; label: string }[] = [
+  { value: "eco", label: "省流" },
+  { value: "normal", label: "标准" },
+  { value: "fast", label: "快速" },
+];
 type SiteFilter = "all" | "attention" | "active" | "disabled";
 
 const SORT_OPTIONS: { value: SiteSort; label: string }[] = [
@@ -671,19 +677,52 @@ export default function Ops() {
                 ? "清理进行中…"
                 : "清理失效资源"}
             </button>
-            <div className="ops-speed">
-              <span>清理速度</span>
-              <select
-                className="ops-select"
+            <div
+              className={`ops-speed${sitesUnavailable || cleanupActive ? " is-disabled" : ""}`}
+            >
+              <div className="ops-speed-head">
+                <span>清理速度</span>
+                <strong>
+                  {SPEED_OPTIONS.find((item) => item.value === speed)?.label}
+                </strong>
+              </div>
+              <input
+                className="ops-speed-range"
+                type="range"
+                min={0}
+                max={SPEED_OPTIONS.length - 1}
+                step={1}
+                value={SPEED_OPTIONS.findIndex((item) => item.value === speed)}
                 aria-label="清理速度"
-                value={speed}
+                aria-valuetext={
+                  SPEED_OPTIONS.find((item) => item.value === speed)?.label
+                }
                 disabled={sitesUnavailable || Boolean(cleanupActive)}
-                onChange={(event) => handleSpeedChange(event.target.value as Speed)}
-              >
-                <option value="eco">省流</option>
-                <option value="normal">标准</option>
-                <option value="fast">快速</option>
-              </select>
+                onChange={(event) =>
+                  handleSpeedChange(
+                    SPEED_OPTIONS[Number(event.target.value)]?.value ?? "eco"
+                  )
+                }
+                style={
+                  {
+                    "--speed-progress": `${
+                      (SPEED_OPTIONS.findIndex((item) => item.value === speed) /
+                        (SPEED_OPTIONS.length - 1)) *
+                      100
+                    }%`,
+                  } as CSSProperties
+                }
+              />
+              <div className="ops-speed-ticks" aria-hidden="true">
+                {SPEED_OPTIONS.map((item) => (
+                  <span
+                    key={item.value}
+                    className={item.value === speed ? "is-current" : undefined}
+                  >
+                    {item.label}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
         </header>
