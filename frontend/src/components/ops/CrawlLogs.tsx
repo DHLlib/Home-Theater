@@ -4,8 +4,8 @@ import { getCrawlerLogs } from "../../api/videos";
 import { ChevronIcon } from "./icons";
 import { formatLogTime, formatNumber } from "./ops";
 
-export default function CrawlLogs() {
-  const [open, setOpen] = useState(false);
+export default function CrawlLogs({ defaultOpen = false }: { defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
   const query = useQuery({
     queryKey: ["crawler-logs"],
     queryFn: getCrawlerLogs,
@@ -93,8 +93,10 @@ export default function CrawlLogs() {
                 <div className="ops-log-nums">
                   {log.crawl_type === "full" ? "全量" : "增量"} · 处理{" "}
                   {formatNumber(log.items_count)} · 新增{" "}
-                  <span className="is-new">{formatNumber(log.new_count)}</span> ·
-                  更新 {formatNumber(log.update_count)} · {log.duration_ms}ms
+                  <span className={log.new_count > 0 ? "is-new" : "is-muted"}>
+                    {formatNumber(log.new_count)}
+                  </span>{" "}
+                  · 更新 {formatNumber(log.update_count)} · {log.duration_ms}ms
                 </div>
               </div>
               <span className="ops-log-time">{formatLogTime(log.timestamp)}</span>

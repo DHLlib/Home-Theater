@@ -296,7 +296,11 @@ export function filterSites(
   jobs: MaintenanceJob[] | undefined
 ): SiteMaintenanceStatus[] {
   if (filter === "attention") {
-    return sites.filter((site) => attentionBucket(site, jobs) <= 3);
+    // 正在执行任务的站点已经由“当前运行”单独承接，不再算待关注。
+    return sites.filter((site) => {
+      const bucket = attentionBucket(site, jobs);
+      return bucket >= 1 && bucket <= 3;
+    });
   }
   if (filter === "active") {
     return sites.filter((site) => Boolean(activeJobFor(site.site_id, jobs)));

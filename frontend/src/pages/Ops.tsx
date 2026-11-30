@@ -15,7 +15,9 @@ import ActionSheet, {
   type ActionSheetAction,
 } from "../components/ActionSheet";
 import CrawlLogs from "../components/ops/CrawlLogs";
-import SiteCard from "../components/ops/SiteCard";
+import OpsOverview from "../components/ops/OpsOverview";
+import OpsTabs, { type OpsView } from "../components/ops/OpsTabs";
+import SiteManifest from "../components/ops/SiteManifest";
 import SiteOpsSheet from "../components/ops/SiteOpsSheet";
 import StatBar from "../components/ops/StatBar";
 import TaskRecords from "../components/ops/TaskRecords";
@@ -33,7 +35,6 @@ import {
 import {
   activeJobFor,
   filterSites,
-  formatNumber,
   formatShortTime,
   globalActiveJob,
   isActiveJob,
@@ -42,6 +43,7 @@ import {
   type SiteSort,
 } from "../components/ops/ops";
 import "../components/ops/ops.css";
+import "../components/ops/ops-redesign.css";
 import { ApiError } from "../api/client";
 import { onSseEvent } from "../api/sse";
 import {
@@ -116,24 +118,16 @@ interface SiteDeleteProgress {
   message?: string;
 }
 
-function SiteCardsSkeleton() {
+function SiteManifestSkeleton() {
   return (
-    <div className="ops-grid" aria-busy="true">
+    <div className="ops-manifest-skeleton" aria-busy="true">
       {Array.from({ length: 8 }, (_, index) => (
-        <div className="ops-skeleton-card" key={index}>
-          <div className="ops-skeleton ops-skeleton-line" style={{ width: "58%" }} />
-          <div
-            className="ops-skeleton ops-skeleton-line"
-            style={{ width: "82%", marginTop: 6 }}
-          />
-          <div
-            className="ops-skeleton"
-            style={{ height: 4, marginTop: "auto" }}
-          />
-          <div
-            className="ops-skeleton ops-skeleton-line"
-            style={{ width: "42%", marginTop: 6 }}
-          />
+        <div className="ops-manifest-skeleton-row" key={index}>
+          <div className="ops-skeleton ops-skeleton-line" style={{ width: "38%" }} />
+          <div className="ops-skeleton ops-skeleton-line" style={{ width: "18%" }} />
+          <div className="ops-skeleton ops-skeleton-line" style={{ width: "10%" }} />
+          <div className="ops-skeleton ops-skeleton-line" style={{ width: "10%" }} />
+          <div className="ops-skeleton ops-skeleton-line" style={{ width: "16%" }} />
         </div>
       ))}
     </div>
@@ -172,6 +166,7 @@ export default function Ops() {
   const sitesError = !overviewLoading && overview === undefined;
 
   const [filter, setFilter] = useState<SiteFilter>("all");
+  const [view, setView] = useState<OpsView>("overview");
   const [sort, setSort] = useState<SiteSort>(readSort);
   const [speed, setSpeed] = useState<Speed>(readSpeed);
   const [sheetSiteId, setSheetSiteId] = useState<number | null>(null);
@@ -180,9 +175,6 @@ export default function Ops() {
   const [showMobileMore, setShowMobileMore] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [deletingIds, setDeletingIds] = useState<Set<number>>(() => new Set());
-  const [deletingMessages, setDeletingMessages] = useState<Map<number, string>>(
-    () => new Map()
-  );
   const [probeBusy, setProbeBusy] = useState(false);
   const [probeProgress, setProbeProgress] = useState({ done: 0, total: 0 });
   const probeAbortRef = useRef<AbortController | null>(null);
@@ -227,19 +219,6 @@ export default function Ops() {
       else next.delete(siteId);
       return next;
     });
-    if (!deleting) {
-      // 终态时一并清掉排队提示，避免残留「等待其他任务结束」
-      setDeletingMessages((previous) => {
-        if (!previous.has(siteId)) return previous;
-        const next = new Map(previous);
-        next.delete(siteId);
-        return next;
-      });
-    }
-  }, []);
-
-  const setDeletingMessage = useCallback((siteId: number, message: string) => {
-    setDeletingMessages((previous) => new Map(previous).set(siteId, message));
   }, []);
 
   useEffect(() => {
@@ -256,11 +235,9 @@ export default function Ops() {
         markDeleting(data.site_id, false);
         toastError(data.message || "站点删除失败");
         refreshSites();
-      } else if (data.message) {
-        setDeletingMessage(data.site_id, data.message);
       }
     });
-  }, [markDeleting, refreshSites, setDeletingMessage]);
+  }, [markDeleting, refreshSites]);
 
   const statusById = useMemo(() => {
     const map = new Map<number, SiteMaintenanceStatus>();
@@ -281,10 +258,13 @@ export default function Ops() {
     () => ({
       all: statuses.length,
       attention: filterSites(statuses, "attention", jobs).length,
-      active: statuses.filter((site) => activeJobFor(site.site_id, jobs)).length,
+      active: Math.max(
+        statuses.filter((site) => activeJobFor(site.site_id, jobs)).length,
+        overview?.queue.active ?? 0
+      ),
       disabled: statuses.filter((site) => !site.enabled).length,
     }),
-    [jobs, statuses]
+    [jobs, overview?.queue.active, statuses]
   );
   const activeJobs = useMemo(
     () =>
@@ -545,11 +525,90 @@ export default function Ops() {
     { key: "disabled", label: "已禁用" },
   ];
 
+  const siteActionButtons = (
+    <>
+      <button
+        type="button"
+        className="ops-tool-btn"
+        disabled={sitesUnavailable || probeBusy}
+        onClick={askBatchProbe}
+      >
+        <ActivityIcon />
+        {probeBusy
+          ? `检测中 ${probeProgress.done}/${probeProgress.total}`
+          : "批量检测"}
+      </button>
+      <button
+        type="button"
+        className="ops-tool-btn"
+        disabled={sitesUnavailable}
+        onClick={() => setShowSniff(true)}
+      >
+        <RadarIcon />
+        批量嗅探
+      </button>
+      <span className="ops-tool-divider" aria-hidden="true" />
+      <button
+        type="button"
+        className="ops-tool-btn"
+        disabled={sitesUnavailable}
+        onClick={() => fileInputRef.current?.click()}
+      >
+        <UploadIcon />
+        导入站点
+      </button>
+      <button
+        type="button"
+        className="ops-tool-btn"
+        disabled={sitesUnavailable}
+        onClick={handleExport}
+      >
+        <DownloadIcon />
+        导出站点
+      </button>
+      <button
+        type="button"
+        className="btn ops-add-site"
+        disabled={sitesLoading || sitesError}
+        onClick={() => setShowAdd(true)}
+      >
+        <PlusIcon />
+        <span className="ops-add-label">添加站点</span>
+      </button>
+      <button
+        type="button"
+        className="ops-icon-btn ops-more"
+        aria-label="更多站点操作"
+        title="更多站点操作"
+        onClick={() => setShowMobileMore(true)}
+      >
+        <MoreIcon />
+      </button>
+    </>
+  );
+
+  const showSites = () => {
+    setFilter("all");
+    setView("sites");
+  };
+  const showTasks = () => {
+    refreshSites();
+    setView("tasks");
+  };
+  const showAttention = () => {
+    setFilter("attention");
+    setView("sites");
+  };
+  const showDisabled = () => {
+    setFilter("disabled");
+    setView("sites");
+  };
+
   return (
     <>
-      <div className="ops-page">
-        <div className="ops-header">
-          <div>
+      <div className={`ops-page ops-view-${view}`}>
+        <header className="ops-header">
+          <div className="ops-heading">
             <h1 className="ops-title">运维</h1>
             <div className="ops-sub">
               {statsQuery.isLoading
@@ -569,360 +628,249 @@ export default function Ops() {
             >
               <RefreshIcon />
             </button>
-          </div>
-        </div>
-
-        <section className="ops-zone" aria-labelledby="ops-overview-title">
-          <div className="ops-zone-head">
-            <h2 className="ops-zone-title" id="ops-overview-title">总览</h2>
-            <span className="ops-zone-meta">采集质量与近 7 天趋势</span>
-          </div>
-          <StatBar
-            stats={statsQuery.data}
-            loading={statsQuery.isLoading}
-            error={statsQuery.isError}
-            onRetry={() => void statsQuery.refetch()}
-          />
-
-          {!statsQuery.isError && (
-            <TrendPanel
-              history={statsQuery.data?.history}
-              loading={statsQuery.isLoading}
-            />
-          )}
-        </section>
-
-        <section className="ops-zone" aria-labelledby="ops-maintenance-title">
-          <div className="ops-zone-head">
-            <h2 className="ops-zone-title" id="ops-maintenance-title">维护操作</h2>
-            <span className="ops-zone-meta">
-              {activeJobs.length > 0
-                ? `${activeJobs.length} 个活动任务`
-                : "无活动任务"}
-              {overview?.channel
-                ? ` · 通道 ${overview.channel.active}/${overview.channel.limit}`
-                : ""}
-            </span>
-          </div>
-          <div className="ops-maintenance-panel">
-            <div className="ops-ops-subhead">全站任务</div>
-            <div className="ops-actions">
-              <div className="ops-action-group">
-                <span className="ops-action-label">内容维护</span>
-          <button
-            type="button"
-            className="btn btn-primary ops-action-primary"
-            disabled={
-              sitesUnavailable || Boolean(fillActive) || startingKind === "detail.fill"
-            }
-            title={sitesUnavailable ? "请先添加采集站" : undefined}
-            onClick={() => startJob("detail.fill")}
-          >
-            {fillActive?.state === "waiting"
-              ? "全站补全等待中…"
-              : fillActive || startingKind === "detail.fill"
-                ? "全站补全中…"
-                : "全站补全"}
-          </button>
-          <button
-            type="button"
-            className="btn"
-            disabled={
-              sitesUnavailable ||
-              Boolean(fullActive) ||
-              startingKind === "crawl.full"
-            }
-            title={sitesUnavailable ? "请先添加采集站" : undefined}
-            onClick={askFullCrawl}
-          >
-            {fullActive?.state === "waiting"
-              ? "全量等待中…"
-              : fullActive || startingKind === "crawl.full"
-                ? "全量刮削中…"
-                : "全量刮削"}
-          </button>
-              </div>
-              <div className="ops-action-group ops-action-group-danger">
-                <span className="ops-action-label">清理</span>
-          <button
-            type="button"
-            className="btn btn-danger"
-            disabled={
-              sitesUnavailable ||
-              Boolean(cleanupActive) ||
-              startingKind === "cache.cleanup"
-            }
-            title={sitesUnavailable ? "请先添加采集站" : undefined}
-            onClick={askCleanup}
-          >
-            {cleanupActive || startingKind === "cache.cleanup"
-              ? "清理进行中…"
-              : "清理失效资源"}
-          </button>
-          <div className="ops-speed">
-            <span>清理速度</span>
-            <select
-              className="ops-select"
-              aria-label="清理速度"
-              value={speed}
-              disabled={sitesUnavailable || Boolean(cleanupActive)}
-              onChange={(event) =>
-                handleSpeedChange(event.target.value as Speed)
+            <button
+              type="button"
+              className="btn btn-primary ops-action-primary"
+              disabled={
+                sitesUnavailable || Boolean(fillActive) || startingKind === "detail.fill"
               }
+              title={sitesUnavailable ? "请先添加采集站" : undefined}
+              onClick={() => startJob("detail.fill")}
             >
-              <option value="eco">省流</option>
-              <option value="normal">标准</option>
-              <option value="fast">快速</option>
-            </select>
+              {fillActive?.state === "waiting"
+                ? "补全等待中…"
+                : fillActive || startingKind === "detail.fill"
+                  ? "全站补全中…"
+                  : "全站补全"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={
+                sitesUnavailable || Boolean(fullActive) || startingKind === "crawl.full"
+              }
+              title={sitesUnavailable ? "请先添加采集站" : undefined}
+              onClick={askFullCrawl}
+            >
+              {fullActive?.state === "waiting"
+                ? "全量等待中…"
+                : fullActive || startingKind === "crawl.full"
+                  ? "全量刮削中…"
+                  : "全量刮削"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={
+                sitesUnavailable || Boolean(cleanupActive) || startingKind === "cache.cleanup"
+              }
+              title={sitesUnavailable ? "请先添加采集站" : undefined}
+              onClick={askCleanup}
+            >
+              {cleanupActive || startingKind === "cache.cleanup"
+                ? "清理进行中…"
+                : "清理失效资源"}
+            </button>
+            <div className="ops-speed">
+              <span>清理速度</span>
+              <select
+                className="ops-select"
+                aria-label="清理速度"
+                value={speed}
+                disabled={sitesUnavailable || Boolean(cleanupActive)}
+                onChange={(event) => handleSpeedChange(event.target.value as Speed)}
+              >
+                <option value="eco">省流</option>
+                <option value="normal">标准</option>
+                <option value="fast">快速</option>
+              </select>
+            </div>
           </div>
+        </header>
+
+        <StatBar
+          stats={statsQuery.data}
+          loading={statsQuery.isLoading}
+          error={statsQuery.isError}
+          onRetry={() => void statsQuery.refetch()}
+        />
+
+        <OpsTabs value={view} onChange={setView} />
+
+        {view === "overview" && (
+          <>
+            <OpsOverview
+              stats={statsQuery.data}
+              sites={statuses}
+              jobs={jobsList}
+              activeJobs={activeJobs}
+              channel={overview?.channel}
+              sitesLoading={sitesLoading}
+              sitesError={sitesError}
+              jobsLoading={jobsLoading}
+              jobsError={jobsError}
+              queue={overview?.queue}
+              cancellingId={cancellingId ?? null}
+              siteActions={siteActionButtons}
+              onOpenSite={setSheetSiteId}
+              onShowSites={showSites}
+              onShowAttention={showAttention}
+              onShowDisabled={showDisabled}
+              onShowTasks={showTasks}
+              onCancel={askCancel}
+            />
+            {!statsQuery.isError && (
+              <div className="ops-overview-trend">
+                <TrendPanel
+                  history={statsQuery.data?.history}
+                  loading={statsQuery.isLoading}
+                />
+              </div>
+            )}
+          </>
+        )}
+
+        {view === "sites" && (
+          <section
+            className="ops-tab-panel"
+            id="ops-panel-sites"
+            role="tabpanel"
+            aria-labelledby="ops-tab-sites"
+          >
+            <div className="ops-toolbar">
+              <div className="ops-toolbar-left">
+                <div className="ops-filters" role="group" aria-label="筛选站点">
+                  {filterDefinitions.map((definition) => (
+                    <button
+                      key={definition.key}
+                      type="button"
+                      className="ops-chip"
+                      aria-pressed={filter === definition.key}
+                      disabled={sitesUnavailable}
+                      onClick={() => setFilter(definition.key)}
+                    >
+                      {definition.label}
+                      <span className="ops-chip-n">{counts[definition.key]}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="ops-toolbar-right">
+                <label className="ops-sort">
+                  <span className="ops-sort-label">排序</span>
+                  <select
+                    className="ops-select"
+                    aria-label="站点排序"
+                    value={sort}
+                    disabled={sitesUnavailable}
+                    onChange={(event) => setSort(event.target.value as SiteSort)}
+                  >
+                    {SORT_OPTIONS.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {siteActionButtons}
               </div>
             </div>
 
-            {activeJobs.length > 0 && (
-              <>
-                <div className="ops-ops-subhead">进行中</div>
-                <div aria-live="polite">
-            {activeJobs.slice(0, 2).map((job) => {
-              const site =
-                job.site_id != null ? statusById.get(job.site_id) : undefined;
-              const label = site?.site_name ?? (job.site_id != null ? `站点${job.site_id}` : "全部站点");
-              const total = job.progress_total || 0;
-              const done = job.progress_completed || 0;
-              const known = total > 0;
-              return (
-                <div className="ops-active" key={job.id}>
-                  <span className="ops-active-dot" />
-                  <div className="ops-active-main">
-                    <span className="ops-active-title">
-                      {kindLabel(job.kind)} · {label}
-                    </span>
-                    <span className="ops-active-meta">
-                      {job.trigger === "scheduled" ? "定时" : job.trigger === "manual" ? "手动" : job.trigger} ·{" "}
-                      {formatShortTime(job.created_at)} 开始
-                      {known ? ` · ${done} / ${total}` : " · 扫描中"}
-                    </span>
-                  </div>
-                  {known && (
-                    <span className="ops-active-num">
-                      {done} / {total}
-                    </span>
-                  )}
-                  <div
-                    className={`ops-active-bar${known ? "" : " is-indeterminate"}`}
+            {sitesError ? (
+              <div className="ops-error" role="alert">
+                <strong>站点状态加载失败</strong>
+                <span>总览接口没有返回数据</span>
+                <button
+                  type="button"
+                  className="ops-text-btn"
+                  onClick={() => {
+                    void sitesQuery.refetch();
+                    void queryClient.invalidateQueries({
+                      queryKey: MAINTENANCE_OVERVIEW_KEY,
+                    });
+                  }}
+                >
+                  重试
+                </button>
+              </div>
+            ) : sitesLoading ? (
+              <SiteManifestSkeleton />
+            ) : statuses.length === 0 ? (
+              <div className="ops-empty">
+                <span className="ops-empty-icon">
+                  <ServerIcon />
+                </span>
+                <div className="ops-empty-title">还没有采集站</div>
+                <div className="ops-empty-copy">
+                  添加一个 AppleCMS 资源站后，这里会显示它的健康、补全进度与最近刮削。
+                </div>
+                <div className="ops-empty-actions">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setShowAdd(true)}
                   >
-                    <i
-                      style={
-                        known
-                          ? { width: `${Math.min(100, (done / total) * 100)}%` }
-                          : undefined
-                      }
-                    />
-                  </div>
+                    添加站点
+                  </button>
                   <button
                     type="button"
                     className="btn"
-                    disabled={cancellingId === job.id}
-                    onClick={() => askCancel(job)}
+                    onClick={() => setShowSniff(true)}
                   >
-                    {cancellingId === job.id ? "取消中…" : "取消"}
+                    批量嗅探
                   </button>
                 </div>
-              );
-            })}
-            {activeJobs.length > 2 && (
-              <div className="ops-active-meta" style={{ padding: "0 2px 12px" }}>
-                +{activeJobs.length - 2} 个任务
               </div>
-            )}
-                </div>
-              </>
-            )}
-          </div>
-        </section>
-
-        <section className="ops-zone" aria-labelledby="ops-sites-title">
-          <div className="ops-zone-head">
-            <h2 className="ops-zone-title" id="ops-sites-title">采集站</h2>
-            <span className="ops-zone-meta">
-              {sitesLoading ? "—" : `${formatNumber(counts.all)} 个站点`}
-            </span>
-          </div>
-          <div className="ops-toolbar">
-            <div className="ops-toolbar-left">
-              <div className="ops-filters" role="group" aria-label="筛选站点">
-              {filterDefinitions.map((definition) => (
+            ) : filteredSites.length === 0 ? (
+              <div className="ops-filter-empty">
+                没有符合筛选的站点{" "}
                 <button
-                  key={definition.key}
                   type="button"
-                  className="ops-chip"
-                  aria-pressed={filter === definition.key}
-                  disabled={sitesUnavailable}
-                  onClick={() => setFilter(definition.key)}
+                  className="ops-text-btn"
+                  onClick={() => setFilter("all")}
                 >
-                  {definition.label}
-                  <span className="ops-chip-n">{counts[definition.key]}</span>
+                  查看全部
                 </button>
-              ))}
-            </div>
-          </div>
-          <div className="ops-toolbar-right">
-            <label className="ops-sort">
-              <span className="ops-sort-label">排序</span>
-              <select
-                className="ops-select"
-                aria-label="站点排序"
-                value={sort}
-                disabled={sitesUnavailable}
-                onChange={(event) => setSort(event.target.value as SiteSort)}
-              >
-                {SORT_OPTIONS.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              className="ops-tool-btn"
-              disabled={sitesUnavailable || probeBusy}
-              onClick={askBatchProbe}
-            >
-              <ActivityIcon />
-              {probeBusy
-                ? `检测中 ${probeProgress.done}/${probeProgress.total}`
-                : "批量检测"}
-            </button>
-            <button
-              type="button"
-              className="ops-tool-btn"
-              disabled={sitesUnavailable}
-              onClick={() => setShowSniff(true)}
-            >
-              <RadarIcon />
-              批量嗅探
-            </button>
-            <span className="ops-tool-divider" aria-hidden="true" />
-            <button
-              type="button"
-              className="ops-tool-btn"
-              disabled={sitesUnavailable}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <UploadIcon />
-              导入站点
-            </button>
-            <button
-              type="button"
-              className="ops-tool-btn"
-              disabled={sitesUnavailable}
-              onClick={handleExport}
-            >
-              <DownloadIcon />
-              导出站点
-            </button>
-            <button
-              type="button"
-              className="btn ops-add-site"
-              disabled={sitesLoading || sitesError}
-              onClick={() => setShowAdd(true)}
-            >
-              <PlusIcon />
-              <span className="ops-add-label">添加站点</span>
-            </button>
-            <button
-              type="button"
-              className="ops-icon-btn ops-more"
-              aria-label="更多站点操作"
-              title="更多站点操作"
-              onClick={() => setShowMobileMore(true)}
-            >
-              <MoreIcon />
-            </button>
-          </div>
-        </div>
-
-        {sitesError ? (
-          <div className="ops-error" role="alert">
-            <strong>站点状态加载失败</strong>
-            <span>总览接口没有返回数据</span>
-            <button
-              type="button"
-              className="ops-text-btn"
-              onClick={() => {
-                void sitesQuery.refetch();
-                void queryClient.invalidateQueries({
-                  queryKey: MAINTENANCE_OVERVIEW_KEY,
-                });
-              }}
-            >
-              重试
-            </button>
-          </div>
-        ) : sitesLoading ? (
-          <SiteCardsSkeleton />
-        ) : statuses.length === 0 ? (
-          <div className="ops-empty">
-            <span className="ops-empty-icon">
-              <ServerIcon />
-            </span>
-            <div className="ops-empty-title">还没有采集站</div>
-            <div className="ops-empty-copy">
-              添加一个 AppleCMS 资源站后，这里会显示它的健康、补全进度与最近刮削。
-            </div>
-            <div className="ops-empty-actions">
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => setShowAdd(true)}
-              >
-                添加站点
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setShowSniff(true)}
-              >
-                批量嗅探
-              </button>
-            </div>
-          </div>
-        ) : filteredSites.length === 0 ? (
-          <div className="ops-filter-empty">
-            没有符合筛选的站点{" "}
-            <button
-              type="button"
-              className="ops-text-btn"
-              onClick={() => setFilter("all")}
-            >
-              查看全部
-            </button>
-          </div>
-        ) : (
-          <div className="ops-grid">
-            {filteredSites.map((site) => (
-              <SiteCard
-                key={site.site_id}
-                site={site}
-                job={activeJobFor(site.site_id, jobs)}
-                deleting={deletingIds.has(site.site_id)}
-                deletingMessage={deletingMessages.get(site.site_id)}
-                onOpen={() => setSheetSiteId(site.site_id)}
+              </div>
+            ) : (
+              <SiteManifest
+                sites={filteredSites}
+                jobs={jobsList}
+                onOpen={setSheetSiteId}
               />
-            ))}
-          </div>
+            )}
+          </section>
         )}
 
-        </section>
+        {view === "tasks" && (
+          <section
+            className="ops-tab-panel"
+            id="ops-panel-tasks"
+            role="tabpanel"
+            aria-labelledby="ops-tab-tasks"
+          >
+            <TaskRecords
+              jobs={jobsList}
+              sites={statuses}
+              loading={jobsLoading}
+              error={jobsError}
+              onCancel={askCancel}
+              onRetry={refreshAll}
+              defaultOpen
+            />
+          </section>
+        )}
 
-        <TaskRecords
-          jobs={jobsList}
-          sites={statuses}
-          loading={jobsLoading}
-          error={jobsError}
-          onCancel={askCancel}
-        />
-        <CrawlLogs />
+        {view === "logs" && (
+          <section
+            className="ops-tab-panel"
+            id="ops-panel-logs"
+            role="tabpanel"
+            aria-labelledby="ops-tab-logs"
+          >
+            <CrawlLogs defaultOpen />
+          </section>
+        )}
       </div>
 
       <SiteOpsSheet

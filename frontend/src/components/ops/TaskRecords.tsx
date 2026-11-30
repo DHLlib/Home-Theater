@@ -42,6 +42,8 @@ interface TaskRecordsProps {
   loading: boolean;
   error: boolean;
   onCancel: (job: MaintenanceJob) => void;
+  onRetry?: () => void;
+  defaultOpen?: boolean;
 }
 
 function ActiveJob({
@@ -58,6 +60,7 @@ function ActiveJob({
   const known = total > 0;
   const percent = known ? Math.min(100, (done / total) * 100) : 0;
   const waiting = job.state === "waiting";
+  const queued = job.state === "queued";
   const fill =
     job.kind === "detail.fill"
       ? (job.details?.fill as FillStatus | undefined)
@@ -73,11 +76,25 @@ function ActiveJob({
         </span>
         <span className="ops-task-trigger">{triggerLabel(job.trigger)}</span>
       </div>
-      <div className={`ops-task-track${known && !waiting ? "" : " is-indeterminate"}`}>
-        <i style={known && !waiting ? { width: `${percent}%` } : undefined} />
-      </div>
+      {known && !waiting && !queued ? (
+        <div className="ops-task-track">
+          <i style={{ width: `${percent}%` }} />
+        </div>
+      ) : (
+        <div className="ops-task-track is-pending">
+          <i />
+        </div>
+      )}
       <div className="ops-task-active-meta">
-        <b>{waiting ? "等待资源释放" : known ? `${done} / ${total}` : "扫描中"}</b>
+        <b>
+          {waiting
+            ? "等待资源释放"
+            : queued
+              ? "排队中"
+              : known
+                ? `${done} / ${total}`
+                : "扫描中"}
+        </b>
         <span>
           发起于 {formatFullTime(job.created_at)}
           {job.queue_position != null ? ` · 队列第 ${job.queue_position} 位` : ""}
@@ -114,6 +131,7 @@ function ActiveJob({
       <button
         type="button"
         className="ops-task-cancel"
+        disabled={job.cancel_requested}
         onClick={() => onCancel(job)}
       >
         {job.cancel_requested ? "取消中…" : "取消"}
@@ -153,6 +171,8 @@ export default function TaskRecords({
   loading,
   error,
   onCancel,
+  onRetry,
+  defaultOpen = false,
 }: TaskRecordsProps) {
   const active = useMemo(
     () =>
@@ -221,8 +241,8 @@ export default function TaskRecords({
       : "全部站点";
   };
 
-  const [open, setOpen] = useState(active.length > 0);
-  const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen || active.length > 0);
+  const [scheduledOpen, setScheduledOpen] = useState(defaultOpen);
   const previousActive = useRef(active.length);
 
   useEffect(() => {
@@ -243,6 +263,12 @@ export default function TaskRecords({
       : null,
     counts.cancelled
       ? { label: `已取消 ${counts.cancelled}`, tone: "is-warn" }
+      : null,
+    counts.partial
+      ? { label: `部分完成 ${counts.partial}`, tone: "is-warn" }
+      : null,
+    counts.skipped
+      ? { label: `跳过 ${counts.skipped}`, tone: "is-warn" }
       : null,
     counts.failed ? { label: `失败 ${counts.failed}`, tone: "is-bad" } : null,
     counts.waiting ? { label: `等待中 ${counts.waiting}`, tone: "is-warn" } : null,
@@ -265,7 +291,16 @@ export default function TaskRecords({
       </div>
     ));
   } else if (error) {
-    body = <div className="ops-task-empty">任务记录加载失败</div>;
+    body = (
+      <div className="ops-task-empty">
+        任务记录加载失败
+        {onRetry && (
+          <button type="button" className="ops-text-btn" onClick={onRetry}>
+            重试
+          </button>
+        )}
+      </div>
+    );
   } else if (!jobs.length) {
     body = (
       <div className="ops-task-empty">
@@ -374,6 +409,12 @@ export default function TaskRecords({
   }
 
   const countText = loading || error ? "—" : formatNumber(jobs.length);
+  const latestJob = jobs.reduce<MaintenanceJob | null>((latest, job) => {
+    if (!latest) return job;
+    return new Date(job.created_at).getTime() > new Date(latest.created_at).getTime()
+      ? job
+      : latest;
+  }, null);
   return (
     <section className="ops-section">
       <button
@@ -393,7 +434,9 @@ export default function TaskRecords({
           {loading ? "加载中" : error ? "加载失败" : `最近 ${countText} 条`}
         </span>
         <span className="ops-section-right">
-          {loading || error ? "—" : `${formatShortTime(new Date().toISOString())} 更新`}
+          {loading || error || !latestJob
+            ? "—"
+            : `最近 ${formatShortTime(latestJob.created_at)}`}
         </span>
       </button>
       {open && <div className="ops-section-body">{body}</div>}
