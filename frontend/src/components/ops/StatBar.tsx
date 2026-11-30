@@ -38,6 +38,7 @@ export default function StatBar({ stats, loading, error, onRetry }: StatBarProps
     );
   }
   const danger = stats.without_detail > 0;
+  const disabledMissing = stats.disabled_without_detail ?? 0;
   return (
     <section className="ops-stat-strip" aria-label="数据概览">
       <div className="ops-stat-cell">
@@ -53,6 +54,11 @@ export default function StatBar({ stats, loading, error, onRetry }: StatBarProps
         <span className={`ops-stat-value${danger ? " is-danger" : ""}`}>
           {formatNumber(stats.without_detail)}
         </span>
+        {disabledMissing > 0 && (
+          <span className="ops-stat-note">
+            禁用遗留 {formatNumber(disabledMissing)}
+          </span>
+        )}
       </div>
       <div className="ops-stat-cell">
         <span className="ops-stat-label">已聚合</span>

@@ -294,6 +294,10 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
         ]
         stats = stats_by_site.get(site.id, {})
         sched = schedule_sites.get(str(site.id), {})
+        raw_missing = int(stats.get("without_detail", 0))
+        # 禁用站点的遗留数据不进入“待补全”，单独展示为禁用遗留。
+        without_detail = raw_missing if site.enabled else 0
+        disabled_without_detail = 0 if site.enabled else raw_missing
 
         site_statuses.append(
             SiteMaintenanceStatus(
@@ -304,7 +308,8 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
                 last_crawl_at=_iso(max(crawl_times)) if crawl_times else None,
                 total=int(stats.get("count", 0)),
                 with_detail=int(stats.get("with_detail", 0)),
-                without_detail=int(stats.get("without_detail", 0)),
+                without_detail=without_detail,
+                disabled_without_detail=disabled_without_detail,
                 next_check_at=min(
                     (
                         value

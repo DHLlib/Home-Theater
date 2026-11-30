@@ -323,6 +323,7 @@ export interface CrawlerLogsResponse {
 export interface SiteStat {
   site_id: number;
   site_name: string;
+  enabled?: boolean;
   count: number;
   with_detail: number;
   without_detail: number;
@@ -339,6 +340,7 @@ export interface CrawlerStatsResponse {
   by_site: SiteStat[];
   with_detail: number;
   without_detail: number;
+  disabled_without_detail?: number;
   aggregated_count: number;
   last_updated_at: string | null;
   history: HistoryPoint[];
@@ -616,6 +618,7 @@ export interface SiteMaintenanceStatus {
   total: number;
   with_detail: number;
   without_detail: number;
+  disabled_without_detail?: number;
   next_check_at: string | null;
   last_check_status: string | null;
   active_job_ids: string[];

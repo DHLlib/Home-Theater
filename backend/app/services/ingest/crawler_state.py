@@ -185,14 +185,15 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
         site_map = {}
         if site_ids:
             sites_result = await db.execute(
-                select(Site.id, Site.name).where(Site.id.in_(site_ids))
+                select(Site.id, Site.name, Site.enabled).where(Site.id.in_(site_ids))
             )
-            site_map = {sid: name for sid, name in sites_result.all()}
+            site_map = {sid: (name, bool(enabled)) for sid, name, enabled in sites_result.all()}
 
         by_site = [
             {
                 "site_id": r.site_id,
-                "site_name": site_map.get(r.site_id, f"站点 {r.site_id}"),
+                "site_name": site_map.get(r.site_id, (f"站点 {r.site_id}", False))[0],
+                "enabled": site_map.get(r.site_id, (None, False))[1],
                 "count": r.cnt,
                 "with_detail": int(r.detail_cnt or 0),
                 "without_detail": r.cnt - int(r.detail_cnt or 0),
@@ -220,13 +221,20 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
 
         total = global_row.total or 0
         with_detail = int(global_row.with_detail or 0)
-        without_detail = total - with_detail
+        without_detail_all = total - with_detail
+        # 禁用站点不会再被补全：全局“未补全”只统计启用站点；
+        # 禁用站点遗留单独给出，避免看板把永远不会执行的数据算成待办。
+        disabled_without_detail = sum(
+            int(item["without_detail"]) for item in by_site if not item["enabled"]
+        )
+        without_detail = max(0, without_detail_all - disabled_without_detail)
 
         stats = {
             "total": total,
             "by_site": by_site,
             "with_detail": with_detail,
             "without_detail": without_detail,
+            "disabled_without_detail": disabled_without_detail,
             "aggregated_count": aggregated_count,
             "last_updated_at": global_row.last_updated,
             "computed_at": _utcnow().isoformat(),

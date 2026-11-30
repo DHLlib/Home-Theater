@@ -229,6 +229,7 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
                 SiteStat(
                     site_id=s["site_id"],
                     site_name=s["site_name"],
+                    enabled=s.get("enabled", True),
                     count=s["count"],
                     with_detail=s["with_detail"],
                     without_detail=s.get("without_detail", s["count"] - s["with_detail"]),
@@ -265,6 +266,7 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
                 without_detail=data.get(
                     "without_detail", data.get("total", 0) - data.get("with_detail", 0)
                 ),
+                disabled_without_detail=data.get("disabled_without_detail", 0),
                 aggregated_count=aggregated_count,
                 last_updated_at=data.get("last_updated_at"),
                 history=history,
@@ -289,17 +291,18 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
     site_rows = site_result.all()
 
     site_ids = [r.site_id for r in site_rows]
-    site_map: dict[int, str] = {}
+    site_map: dict[int, tuple[str, bool]] = {}
     if site_ids:
         sites_result = await db.execute(
-            select(Site.id, Site.name).where(Site.id.in_(site_ids))
+            select(Site.id, Site.name, Site.enabled).where(Site.id.in_(site_ids))
         )
-        site_map = {sid: name for sid, name in sites_result.all()}
+        site_map = {sid: (name, bool(enabled)) for sid, name, enabled in sites_result.all()}
 
     by_site = [
         SiteStat(
             site_id=r.site_id,
-            site_name=site_map.get(r.site_id, f"站点 {r.site_id}"),
+            site_name=site_map.get(r.site_id, (f"站点 {r.site_id}", False))[0],
+            enabled=site_map.get(r.site_id, (None, False))[1],
             count=r.cnt,
             with_detail=int(r.detail_cnt or 0),
             without_detail=r.cnt - int(r.detail_cnt or 0),
@@ -322,7 +325,10 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
 
     total = global_row.total or 0
     with_detail = int(global_row.with_detail or 0)
-    without_detail = total - with_detail
+    disabled_without_detail = sum(
+        item.without_detail for item in by_site if not item.enabled
+    )
+    without_detail = max(0, (total - with_detail) - disabled_without_detail)
 
     # fallback 时也尝试读取历史数据
     history_result = await db.execute(
@@ -346,6 +352,7 @@ async def crawler_stats(db: AsyncSession = Depends(get_db)) -> CrawlerStatsRespo
         by_site=by_site,
         with_detail=with_detail,
         without_detail=without_detail,
+        disabled_without_detail=disabled_without_detail,
         aggregated_count=aggregated_count,
         last_updated_at=global_row.last_updated,
         history=history,

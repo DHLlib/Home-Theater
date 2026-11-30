@@ -372,6 +372,7 @@ class BatchAddResponse(BaseModel):
 class SiteStat(BaseModel):
     site_id: int
     site_name: str
+    enabled: bool = True
     count: int
     with_detail: int
     without_detail: int
@@ -389,6 +390,7 @@ class CrawlerStatsResponse(BaseModel):
     by_site: list[SiteStat]
     with_detail: int
     without_detail: int
+    disabled_without_detail: int = 0
     aggregated_count: int
     last_updated_at: str | None = None
     history: list[HistoryPoint] = Field(default_factory=list)
@@ -499,6 +501,7 @@ class SiteMaintenanceStatus(BaseModel):
     total: int = 0
     with_detail: int = 0
     without_detail: int = 0
+    disabled_without_detail: int = 0
     next_check_at: str | None = None
     last_check_status: str | None = None
     active_job_ids: list[str] = Field(default_factory=list)

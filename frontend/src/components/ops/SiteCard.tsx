@@ -25,7 +25,9 @@ export default function SiteCard({
 }: SiteCardProps) {
   const health = healthOf(site);
   const meta = cardMeta(site, job);
-  const pending = site.without_detail || 0;
+  const disabled = !site.enabled;
+  const pending = disabled ? 0 : site.without_detail || 0;
+  const disabledMissing = site.disabled_without_detail || 0;
   return (
     <article
       className={`ops-card${deleting ? " is-deleting" : ""}`}
@@ -51,16 +53,20 @@ export default function SiteCard({
         </div>
         <div className="ops-card-mid">
           <span className="ops-pending">
-            待补全{" "}
+            {disabled ? "禁用遗留" : "待补全"}{" "}
             <b className={pending > 0 ? "is-danger" : ""}>
-              {formatNumber(pending)}
+              {formatNumber(disabled ? disabledMissing : pending)}
             </b>
             <span className="ops-pending-total">
               / {formatNumber(site.total)}
             </span>
           </span>
           <span className="ops-rate">
-            {rateText(site.total, site.with_detail, site.without_detail)}
+            {rateText(
+              site.total,
+              site.with_detail,
+              disabled ? disabledMissing : site.without_detail
+            )}
           </span>
         </div>
         <div className="ops-progress">
