@@ -10,9 +10,12 @@ import pytest
 
 from app.api.videos import common as videos
 from app.api.videos.common import _query_aggregated_cache
+from sqlalchemy.ext.asyncio import async_sessionmaker
+
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
+    HiddenVideo,
     Site,
     SystemCategory,
 )
@@ -283,3 +286,32 @@ async def test_search_short_keyword_prefix_then_fallback(db_session):
         db_session, pg=1, per_page=20, sites=sites, keyword="职权", substring=True
     )
     assert {item.title for item in fallback.items} == {"职权2026", "我的职权"}
+
+async def test_disabled_category_hides_videos(db_session, monkeypatch):
+    await _make_site(db_session, 1)
+    parent = SystemCategory(
+        id=10, parent_id=None, name="连续剧", enabled=False
+    )
+    child = SystemCategory(
+        id=11, parent_id=10, name="国产剧", enabled=True
+    )
+    db_session.add_all([parent, child])
+    await db_session.flush()
+    video = await _add_video(
+        db_session,
+        "隐藏测试",
+        2026,
+        [(1, "v-1", 11, "国产剧")],
+        system_category="国产剧",
+    )
+    await db_session.commit()
+
+    factory = async_sessionmaker(db_session.bind, expire_on_commit=False)
+    monkeypatch.setattr(videos, "async_session_factory", factory)
+    videos._hidden_cache = None
+    try:
+        assert await videos._hidden_video_filter(db_session) is True
+        hidden = await db_session.get(HiddenVideo, video.id)
+        assert hidden is not None
+    finally:
+        videos._hidden_cache = None

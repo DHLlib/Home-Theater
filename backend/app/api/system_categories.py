@@ -10,7 +10,10 @@ from app.errors import (
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.videos import invalidate_category_filter_cache
+from app.api.videos import (
+    invalidate_category_filter_cache,
+    invalidate_hidden_video_cache,
+)
 from app.db import get_db
 from app.models import SiteCategoryLink, SystemCategory, VideoCategory
 from app.schemas import (
@@ -25,8 +28,9 @@ logger = logging.getLogger(__name__)
 
 
 def _invalidate_all() -> None:
-    """分类结构变化后作废分类过滤/统计缓存。"""
+    """分类结构或启停变化后作废分类过滤/统计与隐藏集合缓存。"""
     invalidate_category_filter_cache()
+    invalidate_hidden_video_cache()
 
 
 async def _descendants(db: AsyncSession, cat: SystemCategory) -> list[SystemCategory]:

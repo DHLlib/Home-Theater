@@ -30,6 +30,10 @@ export function useCategoryStatsQuery(enabled = true) {
 export function invalidateCategoryQueries(queryClient: QueryClient) {
   void queryClient.invalidateQueries({ queryKey: categoryQueryKeys.system });
   void queryClient.invalidateQueries({ queryKey: categoryQueryKeys.stats });
+  // 分类启停会改变视频可见性，必须让列表/搜索/推荐/首页分区立即重新取数。
+  void queryClient.invalidateQueries({ queryKey: ["videos"] });
+  void queryClient.invalidateQueries({ queryKey: ["recommendedVideos"] });
+  void queryClient.invalidateQueries({ queryKey: ["homeSections"] });
 }
 
 export function useInvalidateCategoryQueries() {

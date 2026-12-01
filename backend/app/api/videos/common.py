@@ -114,20 +114,35 @@ async def refresh_hidden_videos() -> None:
             text(
                 """
                 INSERT INTO hidden_videos (video_id)
-                SELECT s.aggregated_video_id
-                FROM aggregated_sources s
-                WHERE s.site_id IN (
-                    SELECT id FROM sites WHERE enabled = false
-                )
-                  AND NOT EXISTS (
-                    SELECT 1
-                    FROM aggregated_sources o
-                    WHERE o.aggregated_video_id = s.aggregated_video_id
-                      AND o.site_id NOT IN (
-                          SELECT id FROM sites WHERE enabled = false
+                SELECT video_id
+                FROM (
+                    -- 站点禁用：视频只剩禁用站点来源时隐藏
+                    SELECT s.aggregated_video_id AS video_id
+                    FROM aggregated_sources s
+                    WHERE s.site_id IN (
+                        SELECT id FROM sites WHERE enabled = false
+                    )
+                      AND NOT EXISTS (
+                        SELECT 1
+                        FROM aggregated_sources o
+                        WHERE o.aggregated_video_id = s.aggregated_video_id
+                          AND o.site_id NOT IN (
+                              SELECT id FROM sites WHERE enabled = false
+                          )
                       )
-                  )
-                GROUP BY s.aggregated_video_id
+                    GROUP BY s.aggregated_video_id
+
+                    UNION
+
+                    -- 分类禁用：父分类禁用时连同子分类一起隐藏
+                    SELECT vc.video_id
+                    FROM video_categories vc
+                    JOIN system_categories c ON c.id = vc.category_id
+                    LEFT JOIN system_categories p ON p.id = c.parent_id
+                    WHERE c.enabled = false
+                       OR (p.id IS NOT NULL AND p.enabled = false)
+                ) hidden_rows
+                ON CONFLICT (video_id) DO NOTHING
                 """
             )
         )
@@ -144,7 +159,22 @@ async def _hidden_video_filter(db: AsyncSession) -> bool:
     global _hidden_cache
 
     disabled_ids = await _disabled_site_ids(db)
-    if not disabled_ids:
+    disabled_categories = bool(
+        await db.scalar(
+            text(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM system_categories c
+                    LEFT JOIN system_categories p ON p.id = c.parent_id
+                    WHERE c.enabled = false
+                       OR (p.id IS NOT NULL AND p.enabled = false)
+                )
+                """
+            )
+        )
+    )
+    if not disabled_ids and not disabled_categories:
         _hidden_cache = None
         return False
 

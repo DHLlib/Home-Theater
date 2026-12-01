@@ -17,6 +17,7 @@ from app.db import get_db
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
+    HiddenVideo,
     RecommendedVideo,
     Site,
     VideoCache,
@@ -38,6 +39,7 @@ from .common import (
     _enrich_poster_urls,
     _filter_fields,
     _get_page_size,
+    _hidden_video_filter,
     _load_category_filter_maps,
     _normalize_sort,
     _query_aggregated_cache,
@@ -288,9 +290,16 @@ async def list_videos(
 async def recommended_videos(db: AsyncSession = Depends(get_db)) -> AggregatedListResponse:
     """推荐视频：从预计算推荐中间表读取 6+3+3+3 条。"""
     try:
-        result = await db.execute(
-            select(RecommendedVideo).order_by(RecommendedVideo.id)
-        )
+        query = select(RecommendedVideo).order_by(RecommendedVideo.id)
+        if await _hidden_video_filter(db):
+            query = query.where(
+                ~exists(
+                    select(HiddenVideo.video_id).where(
+                        HiddenVideo.video_id == RecommendedVideo.aggregated_video_id
+                    )
+                )
+            )
+        result = await db.execute(query)
         rows = result.scalars().all()
     except Exception as exc:
         logger.warning("recommended_videos query failed: %s", exc)

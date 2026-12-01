@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as insert_cls
 from app.models import (
     _utcnow,
     AggregatedVideoV3,
+    HiddenVideo,
     Site,
     SystemCategory,
     VideoCache,
@@ -34,6 +35,7 @@ from app.services.sources.source_client import SourceClient
 from .common import (
     _evict_video_cache_overflow,
     _filter_sources_by_site_id,
+    _hidden_video_filter,
     _normalize_episode_suffixes,
     logger,
 )
@@ -116,6 +118,21 @@ async def video_detail(
     site_id: int | None = None,
 ):
     start = time.monotonic()
+
+    # 禁用分类/站点的视频不能通过详情 URL 绕过列表隐藏。
+    if req.title and await _hidden_video_filter(db):
+        hidden_query = (
+            select(AggregatedVideoV3.id)
+            .join(
+                HiddenVideo,
+                HiddenVideo.video_id == AggregatedVideoV3.id,
+            )
+            .where(AggregatedVideoV3.norm_title == normalize_title(req.title))
+        )
+        if req.year is not None:
+            hidden_query = hidden_query.where(AggregatedVideoV3.year == req.year)
+        if await db.scalar(hidden_query.limit(1)) is not None:
+            raise HTTPException(status_code=404, detail="video not found")
 
     # 回退：sources 为空时按 title+year 查 VideoCache 补全
     sources = req.sources

@@ -52,7 +52,8 @@
 | 高清 / 稳定双推荐 | `source_media_info`、`media_metadata.py`、`source_quality.py` | 每片每源区分声明/检测/实测；高清看媒体参数，稳定看本机播放证据；不自动选源 |
 | 按需媒体分析 | `media_analysis.py`、`useAutoMediaAnalysis` | 打开详情自动逐批分析，每批最多 2 源；关闭详情停止后续，不全库采样、不下载未选源分片 |
 | 播放保护与轻量增强 | `playback_guard.py`、`playback_enhancement.py` | 播放时后台任务退让；可选 Lanczos + Unsharp，单 ffmpeg 进程、失败回退原源 |
-| 分类设置单页 | `components/category-settings/CategorySettings.tsx` | 左系统树 + 右已挂载/可挂载（按站点分组）；新增/改名/删除、手动勾选挂载、搜索结果全选、后端队列状态、0 内容分类保留 |
+| 分类设置单页 | `components/category-settings/CategorySettings.tsx` | 左系统树 + 右已挂载/可挂载（按站点分组）；新增/改名/删除、启用/禁用、手动勾选挂载、搜索结果全选、后端队列状态、0 内容分类保留 |
+| 分类软禁用 | `system_categories.enabled`、`hidden_videos`、`video_categories` | 父分类禁用联动子类；视频从首页/列表/搜索/推荐/详情隐藏；只改可见性，不删除分类、映射或视频，重新启用恢复；启停后失效隐藏集合与前端查询缓存 |
 | 清除失效资源 | `videos.cleanup_expired` + `cleanup_candidates` 表 | 全站游标分页后台任务，连续两轮缺失才删；三档滑动条限速；可停止续跑；删除缓存与 `cleanup_recovery_titles` 标记同事务 |
 | 播放加速 | `services/stream_accel.py`, `api/play.py` | m3u8 分片经后端并发预取 + LRU 缓存，绕过 CDN 单连接限速；默认关闭 |
 | 聚合并发与原子性 | `aggregator.py` advisory lock + upsert + 单事务 | 跨进程串行重建；全量/增量的视频与来源同事务提交，失败整体回滚，不再产生孤儿行 |

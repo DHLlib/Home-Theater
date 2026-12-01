@@ -523,6 +523,28 @@ export default function CategorySettings() {
     setRenameError("");
   };
 
+  const toggleSelectedEnabled = async () => {
+    if (!selectedCategory || busy) return;
+    const nextEnabled = !selectedCategory.enabled;
+    setBusy(true);
+    try {
+      await updateSystemCategory(selectedCategory.id, {
+        enabled: nextEnabled,
+      });
+      refreshCategoryViews();
+      toastSuccess(
+        nextEnabled
+          ? `已启用「${selectedCategory.name}」`
+          : `已禁用「${selectedCategory.name}」，该分类下视频不再展示`
+      );
+      await load(true);
+    } catch {
+      // client 统一 toast
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const cancelRename = () => {
     setRenaming(false);
     setRenameError("");
@@ -869,7 +891,7 @@ export default function CategorySettings() {
               return (
                 <div className="cat-tree-group" key={big.id}>
                   <div
-                    className="cat-tree-row cat-tree-row--big"
+                    className={`cat-tree-row cat-tree-row--big${big.enabled ? "" : " is-disabled"}`}
                     role="treeitem"
                     tabIndex={0}
                     aria-expanded={isExpanded}
@@ -894,6 +916,9 @@ export default function CategorySettings() {
                       <path d="M6 3.5l4.5 4.5L6 12.5" />
                     </svg>
                     <span className="cat-tree-name">{big.name}</span>
+                    {!big.enabled && (
+                      <span className="cat-disabled-badge">已禁用</span>
+                    )}
                     <span className="cat-tree-meta">{big.children.length} 小类</span>
                     <button
                       type="button"
@@ -993,10 +1018,11 @@ export default function CategorySettings() {
                     <div role="group">
                       {big.children.map((child) => {
                         const selected = selectedId === child.id;
+                        const disabledByParent = !big.enabled;
                         return (
                           <div
                             key={child.id}
-                            className={`cat-tree-row cat-tree-row--small${selected ? " is-selected" : ""}`}
+                            className={`cat-tree-row cat-tree-row--small${selected ? " is-selected" : ""}${child.enabled && !disabledByParent ? "" : " is-disabled"}`}
                             role="treeitem"
                             tabIndex={0}
                             aria-selected={selected}
@@ -1011,6 +1037,11 @@ export default function CategorySettings() {
                           >
                             <span className="cat-tree-dot" aria-hidden="true" />
                             <span className="cat-tree-name">{child.name}</span>
+                            {(!child.enabled || disabledByParent) && (
+                              <span className="cat-disabled-badge">
+                                {disabledByParent ? "随大类禁用" : "已禁用"}
+                              </span>
+                            )}
                             <span className="cat-tree-meta">
                               {child.remotes} · {fmt(child.videos)}
                             </span>
@@ -1095,10 +1126,33 @@ export default function CategorySettings() {
                   </div>
                   <div className="cat-detail-meta">
                     {attached.length} 个远程分类 · {fmt(selectedCategory.videos)} 个视频
+                    {selectedParent && !selectedParent.enabled && (
+                      <span className="cat-detail-warning">
+                        所属大类「{selectedParent.name}」已禁用，当前小类视频不会展示
+                      </span>
+                    )}
                   </div>
                 </div>
                 {!renaming && (
                   <div className="cat-detail-actions">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={selectedCategory.enabled}
+                      className={`cat-enable-toggle${selectedCategory.enabled ? " is-on" : " is-off"}`}
+                      onClick={() => void toggleSelectedEnabled()}
+                      disabled={busy}
+                      title={
+                        selectedCategory.enabled
+                          ? "禁用后该分类下视频不再展示"
+                          : "启用后该分类下视频恢复展示"
+                      }
+                    >
+                      <span className="cat-switch-track" aria-hidden="true">
+                        <span />
+                      </span>
+                      {selectedCategory.enabled ? "已启用" : "已禁用"}
+                    </button>
                     <button type="button" className="cat-text-btn" onClick={startRename}>
                       改名
                     </button>

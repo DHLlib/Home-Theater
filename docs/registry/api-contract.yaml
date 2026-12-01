@@ -551,6 +551,7 @@ endpoints:
     request_schema: SystemCategoryUpdate
     response_schema: SystemCategoryOut
     consumers: [AC-002]
+    notes: enabled=false 为软禁用；父分类禁用联动子类，视频从列表/搜索/推荐/首页/详情隐藏；不删除分类、映射或视频，重新启用恢复
 
   - id: API-SYSTEM-CATEGORY-DELETE
     path: /api/system-categories/{category_id}
