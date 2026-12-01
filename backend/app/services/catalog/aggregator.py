@@ -24,6 +24,7 @@ from app.services.catalog.category_links import (
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
+    CleanupRecoveryTitle,
     RecommendedVideo,
     Site,
     SystemCategory,
@@ -696,6 +697,56 @@ async def repair_orphan_aggregate_sources(db: AsyncSession) -> dict[str, int]:
         "sources_inserted": inserted,
         "source_count_fixed": fixed,
     }
+
+
+async def recover_pending_cleanup_titles(db: AsyncSession) -> int:
+    """启动时重放清理恢复标记。
+
+    清理删除缓存时会把受影响标题写入 cleanup_recovery_titles；若进程在
+    聚合刷新前退出，下次启动按这些标题做增量刷新，成功后清除标记。
+    """
+    result = await db.execute(select(CleanupRecoveryTitle.norm_title))
+    titles = {row[0] for row in result.all() if row[0]}
+    if not titles:
+        return 0
+
+    logger.info("发现 %d 个清理恢复标记，开始重放聚合刷新", len(titles))
+    refreshed = await refresh_aggregated_view(db, affected_norm_titles=titles)
+    if not refreshed:
+        logger.warning("清理恢复刷新被跳过，保留 %d 个标记", len(titles))
+        return 0
+
+    await db.execute(
+        delete(CleanupRecoveryTitle).where(
+            CleanupRecoveryTitle.norm_title.in_(titles)
+        )
+    )
+    await db.commit()
+    logger.info("清理恢复完成: %d 个标题", len(titles))
+    return len(titles)
+
+
+async def audit_stale_aggregate_sources(db: AsyncSession) -> int:
+    """只读审计：聚合来源指向了不存在的 video_cache 行。"""
+    return int(
+        (
+            await db.execute(
+                text(
+                    """
+                    SELECT count(*)
+                    FROM aggregated_sources s
+                    WHERE NOT EXISTS (
+                        SELECT 1
+                        FROM video_cache vc
+                        WHERE vc.site_id = s.site_id
+                          AND vc.original_id = s.original_id
+                    )
+                    """
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
 
 
 async def incrementally_update_aggregated_tables(

@@ -38,7 +38,9 @@ from app.services.operations.maintenance import maintenance_coordinator
 from app.services.sources.source_client import close_shared_clients
 from app.services.shared.tls import get_ssl_context
 from app.services.catalog.aggregator import (
+    audit_stale_aggregate_sources,
     migrate_video_cache_norm_title,
+    recover_pending_cleanup_titles,
     refresh_aggregated_view,
     repair_orphan_aggregate_sources,
 )
@@ -554,7 +556,7 @@ async def lifespan(app: FastAPI):
         await migrate_video_cache_norm_title(db)
     await _init_default_categories()
 
-    # Phase 2: 空表时后台重建；非空表只检查一次孤儿来源，异常时后台补齐
+    # Phase 2: 空表时重建；重放清理恢复标记、补齐孤儿来源，并低频审计陈旧来源
     async def _bootstrap_aggregated_tables():
         try:
             async with async_session_factory() as db:
@@ -568,12 +570,47 @@ async def lifespan(app: FastAPI):
                     logger = logging.getLogger(__name__)
                     logger.info("聚合中间表为空，启动后台重建")
                     await refresh_aggregated_view(db)
-                else:
-                    # 正常启动只做一次轻量孤儿检查；有异常时在后台补齐，
-                    # 不阻塞 API 就绪，也不替代原子重建。
-                    await repair_orphan_aggregate_sources(db)
+
+                # 先重放清理恢复标记（删除缓存后未刷新聚合），
+                # 再补孤儿来源；两者都是幂等的后台兜底。
+                await recover_pending_cleanup_titles(db)
+                await repair_orphan_aggregate_sources(db)
+                await _audit_stale_sources_if_due(db)
         except Exception:
             logging.getLogger(__name__).exception("后台聚合中间表启动检查失败")
+
+    async def _audit_stale_sources_if_due(db) -> None:
+        """低频只读审计陈旧来源；不自动删除，避免缓存暂时不完整时误删。"""
+        from datetime import datetime, timedelta
+
+        from app.models import AppConfig, _utcnow
+
+        logger = logging.getLogger(__name__)
+        row = await db.get(AppConfig, "aggregation_stale_audit_at")
+        if row is not None:
+            try:
+                last = datetime.fromisoformat(row.value)
+            except ValueError:
+                last = None
+            if last is not None and _utcnow() - last < timedelta(hours=24):
+                return
+
+        stale = await audit_stale_aggregate_sources(db)
+        if stale:
+            logger.warning(
+                "聚合陈旧来源审计发现 %d 条：聚合来源指向不存在的 video_cache；"
+                "本次只报告，未自动删除",
+                stale,
+            )
+        else:
+            logger.info("聚合陈旧来源审计通过")
+
+        now_text = _utcnow().isoformat()
+        if row is None:
+            db.add(AppConfig(key="aggregation_stale_audit_at", value=now_text))
+        else:
+            row.value = now_text
+        await db.commit()
 
     asyncio.create_task(_bootstrap_aggregated_tables())
     _maybe_enable_stack_dump()

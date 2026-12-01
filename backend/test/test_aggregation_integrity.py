@@ -3,10 +3,19 @@
 import pytest
 from sqlalchemy import select
 
-from app.models import AggregatedSource, AggregatedVideoV3, Site, VideoCache
+from app.api.videos_cleanup import _apply_missing
+from app.models import (
+    AggregatedSource,
+    AggregatedVideoV3,
+    CleanupCandidate,
+    CleanupRecoveryTitle,
+    Site,
+    VideoCache,
+)
 from app.services.catalog.aggregator import (
     _rebuild_aggregated_tables_pg,
     audit_aggregation_integrity,
+    audit_stale_aggregate_sources,
     incrementally_update_aggregated_tables,
     repair_orphan_aggregate_sources,
 )
@@ -253,3 +262,58 @@ async def test_incremental_aggregate_rolls_back_on_source_failure(
         )
     ).scalars().all()
     assert len(old_sources) == 1
+
+
+async def test_cleanup_delete_writes_recovery_marker_in_same_batch(db_session):
+    db_session.add(Site(id=1, name="站点", base_url="https://example.com"))
+    await db_session.flush()
+    db_session.add(
+        VideoCache(
+            site_id=1,
+            original_id="source-1",
+            title="失效视频",
+            norm_title="失效视频",
+            year=2026,
+        )
+    )
+    db_session.add(
+        CleanupCandidate(
+            site_id=1,
+            original_id="source-1",
+            miss_count=2,
+        )
+    )
+    await db_session.commit()
+
+    confirmed, pending, affected = await _apply_missing(
+        db_session, 1, [], ["source-1"], False
+    )
+    await db_session.commit()
+
+    assert confirmed == 1
+    assert pending == 0
+    assert affected == {"失效视频"}
+    marker = await db_session.get(CleanupRecoveryTitle, "失效视频")
+    assert marker is not None
+    assert await db_session.get(VideoCache, 1) is None
+
+
+async def test_stale_source_audit_only_reports(db_session):
+    db_session.add(Site(id=1, name="站点", base_url="https://example.com"))
+    video = await _video("陈旧来源", "陈旧来源", 1)
+    db_session.add(video)
+    await db_session.flush()
+    db_session.add(_source(video, 1, "missing-source"))
+    await db_session.commit()
+
+    assert await audit_stale_aggregate_sources(db_session) == 1
+
+    # 只读审计不得删除来源。
+    remaining = (
+        await db_session.execute(
+            select(AggregatedSource).where(
+                AggregatedSource.aggregated_video_id == video.id
+            )
+        )
+    ).scalars().all()
+    assert len(remaining) == 1

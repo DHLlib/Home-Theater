@@ -480,6 +480,22 @@ class CleanupCandidate(Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
 
 
+class CleanupRecoveryTitle(Base):
+    """清理删除缓存后、聚合刷新前崩溃时的待刷新标题。
+
+    与 video_cache 删除写在同一个事务里；启动时按这些标题做增量聚合，
+    成功后清除。重复清理同一标题只保留一行。
+    """
+
+    __tablename__ = "cleanup_recovery_titles"
+
+    norm_title: Mapped[str] = mapped_column(String, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, onupdate=_utcnow
+    )
+
+
 class AggregatedVideoV3(Base):
     """聚合视频中间表 v3（替代物化视图，PostgreSQL 下使用）。"""
 

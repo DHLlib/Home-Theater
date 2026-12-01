@@ -10,7 +10,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import CLEANUP_LOCK_TIMEOUT, CLEANUP_PROGRESS_REPORT_SECONDS
 from app.db import async_session_factory
-from app.models import _utcnow, AppConfig, CleanupCandidate, Site, VideoCache
+from app.models import (
+    AppConfig,
+    CleanupCandidate,
+    CleanupRecoveryTitle,
+    Site,
+    VideoCache,
+    _utcnow,
+)
 from app.services.catalog.aggregator import (
     acquire_operation_lock,
     is_operation_in_progress,
@@ -372,6 +379,22 @@ async def _apply_missing(
                 CleanupCandidate.original_id.in_(confirmed),
             )
         )
+        if affected:
+            # 与上面的缓存删除同一事务：崩溃后启动时仍能知道要刷新哪些标题。
+            marker_now = _utcnow()
+            await db.execute(
+                insert_cls(CleanupRecoveryTitle)
+                .values(
+                    [
+                        {"norm_title": title, "updated_at": marker_now}
+                        for title in affected
+                    ]
+                )
+                .on_conflict_do_update(
+                    index_elements=[CleanupRecoveryTitle.norm_title],
+                    set_={"updated_at": marker_now},
+                )
+            )
 
     return len(confirmed), pending, affected
 
@@ -583,7 +606,21 @@ async def _cleanup_worker(site_id: int | None, dry_run: bool = False) -> None:
     if affected:
         try:
             async with async_session_factory() as db:
-                await refresh_aggregated_view(db, affected_norm_titles=affected)
+                refreshed = await refresh_aggregated_view(
+                    db, affected_norm_titles=affected
+                )
+                if refreshed:
+                    await db.execute(
+                        delete(CleanupRecoveryTitle).where(
+                            CleanupRecoveryTitle.norm_title.in_(affected)
+                        )
+                    )
+                    await db.commit()
+                else:
+                    logger.warning(
+                        "cleanup_expired 聚合刷新被跳过，%d 个标题保留恢复标记",
+                        len(affected),
+                    )
                 invalidate_category_caches()
         except Exception:  # noqa: BLE001
-            logger.exception("cleanup_expired 聚合刷新失败")
+            logger.exception("cleanup_expired 聚合刷新失败，保留恢复标记")

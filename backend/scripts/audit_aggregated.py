@@ -16,7 +16,10 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.db import async_session_factory, engine  # noqa: E402
-from app.services.catalog.aggregator import audit_aggregation_integrity  # noqa: E402
+from app.services.catalog.aggregator import (  # noqa: E402
+    audit_aggregation_integrity,
+    audit_stale_aggregate_sources,
+)
 
 _LABELS = {
     "duplicate_keys": "重复聚合键",
@@ -31,6 +34,7 @@ _LABELS = {
 async def main() -> int:
     async with async_session_factory() as db:
         counts = await audit_aggregation_integrity(db)
+        stale_sources = await audit_stale_aggregate_sources(db)
     await engine.dispose()
 
     failed = False
@@ -38,6 +42,8 @@ async def main() -> int:
         value = counts[key]
         print(f"{label}: {value}")
         failed |= value > 0
+    print(f"聚合来源指向不存在缓存: {stale_sources}")
+    failed |= stale_sources > 0
     print("聚合完整性审计通过。" if not failed else "聚合完整性审计失败；请修复数据后再重建或发布。")
     return 1 if failed else 0
 
