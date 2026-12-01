@@ -523,19 +523,22 @@ export default function CategorySettings() {
     setRenameError("");
   };
 
-  const toggleSelectedEnabled = async () => {
-    if (!selectedCategory || busy) return;
-    const nextEnabled = !selectedCategory.enabled;
+  const setCategoryEnabled = async (
+    category: CategoryNode,
+    nextEnabled: boolean
+  ) => {
+    if (busy) return;
     setBusy(true);
     try {
-      await updateSystemCategory(selectedCategory.id, {
-        enabled: nextEnabled,
-      });
+      await updateSystemCategory(category.id, { enabled: nextEnabled });
       refreshCategoryViews();
+      const isBig = category.parent_id === null;
       toastSuccess(
         nextEnabled
-          ? `已启用「${selectedCategory.name}」`
-          : `已禁用「${selectedCategory.name}」，该分类下视频不再展示`
+          ? `已启用「${category.name}」`
+          : isBig
+            ? `已禁用「${category.name}」及其下所有小类视频`
+            : `已禁用「${category.name}」，该分类下视频不再展示`
       );
       await load(true);
     } catch {
@@ -543,6 +546,11 @@ export default function CategorySettings() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const toggleSelectedEnabled = () => {
+    if (!selectedCategory) return;
+    void setCategoryEnabled(selectedCategory, !selectedCategory.enabled);
   };
 
   const cancelRename = () => {
@@ -951,6 +959,16 @@ export default function CategorySettings() {
                           onClick={(event) => {
                             event.stopPropagation();
                             setMenuOpen(null);
+                            void setCategoryEnabled(big, !big.enabled);
+                          }}
+                        >
+                          {big.enabled ? "禁用大类" : "启用大类"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setMenuOpen(null);
                             setBigRename({
                               id: big.id,
                               name: big.name,
@@ -1140,7 +1158,7 @@ export default function CategorySettings() {
                       role="switch"
                       aria-checked={selectedCategory.enabled}
                       className={`cat-enable-toggle${selectedCategory.enabled ? " is-on" : " is-off"}`}
-                      onClick={() => void toggleSelectedEnabled()}
+                      onClick={toggleSelectedEnabled}
                       disabled={busy}
                       title={
                         selectedCategory.enabled
