@@ -31,6 +31,14 @@ async def _prepare_database():
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
         await conn.run_sync(Base.metadata.create_all)
+        # 生产库由 main.py 的启动迁移创建；测试库需要同一条表达式唯一索引，
+        # 否则增量聚合的 ON CONFLICT 无法命中。
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uix_aggregated_videos_norm_year "
+                "ON aggregated_videos (norm_title, (coalesce(year, -1)))"
+            )
+        )
     from app.services.catalog.video_category_projection import ensure_projection_trigger
 
     async with async_session_factory() as db:

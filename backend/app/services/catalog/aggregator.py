@@ -231,6 +231,57 @@ def _aggregate_records(
 _INSERT_BATCH = 2000
 _INCREMENTAL_FALLBACK_THRESHOLD = 10000
 
+_SOURCE_ROWS_SELECT = """WITH
+        year_freq AS (
+            SELECT
+                COALESCE(norm_title, '') AS norm_title,
+                year,
+                COUNT(*) AS freq,
+                ROW_NUMBER() OVER (
+                    PARTITION BY COALESCE(norm_title, '')
+                    ORDER BY COUNT(*) DESC, year DESC
+                ) AS rn
+            FROM video_cache
+            WHERE year IS NOT NULL
+            GROUP BY COALESCE(norm_title, ''), year
+        ),
+        best_year AS (
+            SELECT norm_title, year AS best_year
+            FROM year_freq
+            WHERE rn = 1
+        ),
+        source_rows AS (
+            -- 先按与 aggregated_videos 完全相同的口径回填年份，再等值 join。
+            -- 之前把「年份判断」写在 JOIN 的 OR 条件里，规划器只能走嵌套循环，
+            -- 1M 行要跑半小时以上。
+            SELECT
+                vc.site_id,
+                vc.original_id,
+                vc.type_name,
+                vc.type_id,
+                vc.remarks,
+                vc.source_updated_at,
+                COALESCE(vc.norm_title, '') AS norm_title,
+                COALESCE(vc.year, byw.best_year) AS year
+            FROM video_cache vc
+            LEFT JOIN best_year byw
+                ON byw.norm_title = COALESCE(vc.norm_title, '')
+        )
+        SELECT
+            av.id,
+            sr.site_id,
+            sr.original_id,
+            s.name,
+            sr.type_name,
+            sr.type_id,
+            sr.remarks,
+            sr.source_updated_at
+        FROM source_rows sr
+        JOIN aggregated_videos av
+            ON av.norm_title = sr.norm_title
+           AND av.year IS NOT DISTINCT FROM sr.year
+        JOIN sites s ON s.id = sr.site_id"""
+
 _aggregated_refresh_lock = asyncio.Lock()
 
 # 跨进程互斥：asyncio.Lock 只在单进程内有效，两个后端进程同时重建聚合表时会
@@ -443,9 +494,12 @@ async def migrate_video_cache_norm_title(db: AsyncSession) -> None:
 
 
 async def _clear_aggregated_tables(db: AsyncSession) -> None:
+    """清空两张表；调用方必须在同一事务里完成重建并统一 commit/rollback。
+
+    旧数据在提交前仍对读请求可见（MVCC），因此不会出现“清空后全站空白”的窗口。
+    """
     await db.execute(delete(AggregatedSource))
     await db.execute(delete(AggregatedVideoV3))
-    await db.commit()
 
 
 async def _rebuild_aggregated_tables_pg(db: AsyncSession) -> bool:
@@ -533,73 +587,17 @@ async def _rebuild_aggregated_tables_pg(db: AsyncSession) -> bool:
     """)
     
     # 2. 重建 aggregated_sources：通过 (norm_title, year) 回关联 video_cache
-    sql_sources = text("""
-
+    sql_sources = text(f"""
         INSERT INTO aggregated_sources
             (aggregated_video_id, site_id, original_id, site_name, type_name, type_id, remarks, updated_at)
-        WITH
-        year_freq AS (
-            SELECT
-                COALESCE(norm_title, '') AS norm_title,
-                year,
-                COUNT(*) AS freq,
-                ROW_NUMBER() OVER (
-                    PARTITION BY COALESCE(norm_title, '')
-                    ORDER BY COUNT(*) DESC, year DESC
-                ) AS rn
-            FROM video_cache
-            WHERE year IS NOT NULL
-            GROUP BY COALESCE(norm_title, ''), year
-        ),
-        best_year AS (
-            SELECT norm_title, year AS best_year
-            FROM year_freq
-            WHERE rn = 1
-        ),
-        source_rows AS (
-            -- 先按与 aggregated_videos 完全相同的口径回填年份，再等值 join。
-            -- 之前把「年份判断」写在 JOIN 的 OR 条件里，规划器只能走嵌套循环，
-            -- 1M 行要跑半小时以上。
-            SELECT
-                vc.site_id,
-                vc.original_id,
-                vc.type_name,
-                vc.type_id,
-                vc.remarks,
-                vc.source_updated_at,
-                COALESCE(vc.norm_title, '') AS norm_title,
-                COALESCE(vc.year, byw.best_year) AS year
-            FROM video_cache vc
-            LEFT JOIN best_year byw
-                ON byw.norm_title = COALESCE(vc.norm_title, '')
-        )
-        SELECT
-            av.id,
-            sr.site_id,
-            sr.original_id,
-            s.name,
-            sr.type_name,
-            sr.type_id,
-            sr.remarks,
-            sr.source_updated_at
-        FROM source_rows sr
-        JOIN aggregated_videos av
-            ON av.norm_title = sr.norm_title
-           AND av.year IS NOT DISTINCT FROM sr.year
-        JOIN sites s ON s.id = sr.site_id
+        {_SOURCE_ROWS_SELECT}
     """)
 
-    # 使用事务确保两个表同时成功或失败
+    # 清空、视频、来源必须在同一个事务内：中途失败或进程重启会整体回滚，
+    # 旧聚合数据继续对读请求可见，不会留下“有视频、无来源”的孤儿行。
     try:
-        # 先重建 aggregated_videos 并提交（让后续查询可见）
         await db.execute(sql_videos, {"cached_at": now})
-        await db.commit()
-
-        # SET LOCAL 只作用于当前事务，上面的 commit 之后已失效；sources 语句是
-        # 新的 JOIN，必须重新关闭 mergejoin，否则会踩 PostgreSQL 的
-        # "mergejoin input data is out of order" 报错。
-        await db.execute(text("SET LOCAL enable_mergejoin = off"))
-        # 再重建 aggregated_sources（依赖 aggregated_videos 的数据）
+        # 同事务内 sources 依赖刚插入的视频行；SET LOCAL 在提交前始终有效。
         await db.execute(sql_sources)
         await db.commit()
         return True
@@ -607,6 +605,97 @@ async def _rebuild_aggregated_tables_pg(db: AsyncSession) -> bool:
         await db.rollback()
         raise
 
+
+
+async def repair_orphan_aggregate_sources(db: AsyncSession) -> dict[str, int]:
+    """补齐“有视频、无来源”的历史孤儿；启动时后台调用。
+
+    这是一个幂等兜底，不替代原子重建。返回修复前后的孤儿数与补入来源数。
+    """
+    orphan_sql = text(
+        """
+        SELECT count(*) FROM aggregated_videos av
+        WHERE NOT EXISTS (
+            SELECT 1 FROM aggregated_sources s
+            WHERE s.aggregated_video_id = av.id
+        )
+        """
+    )
+    before = int((await db.execute(orphan_sql)).scalar_one() or 0)
+    if before == 0:
+        return {"orphan_before": 0, "orphan_after": 0, "sources_inserted": 0, "source_count_fixed": 0}
+
+    # 与 refresh_aggregated_view 使用同一 advisory key，但用事务级锁，
+    # 这样测试库/当前 session 也会被正确串行化。
+    acquired = bool(
+        await db.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"),
+            {"key": _AGGREGATED_ADVISORY_LOCK},
+        )
+    )
+    if not acquired:
+        await db.rollback()
+        return {"orphan_before": before, "orphan_after": before, "sources_inserted": 0, "source_count_fixed": 0}
+    # 拿锁后重新确认，避免等锁期间已有其他刷新补齐。
+    before = int((await db.execute(orphan_sql)).scalar_one() or 0)
+    if before == 0:
+        await db.rollback()
+        return {"orphan_before": 0, "orphan_after": 0, "sources_inserted": 0, "source_count_fixed": 0}
+
+    try:
+        await db.execute(text("SET LOCAL enable_mergejoin = off"))
+        await db.execute(text("LOCK TABLE aggregated_videos, aggregated_sources IN SHARE MODE"))
+        insert_result = await db.execute(
+            text(
+                f"""
+                INSERT INTO aggregated_sources
+                    (aggregated_video_id, site_id, original_id, site_name,
+                     type_name, type_id, remarks, updated_at)
+                {_SOURCE_ROWS_SELECT}
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM aggregated_sources existing
+                    WHERE existing.aggregated_video_id = av.id
+                )
+                ON CONFLICT (aggregated_video_id, site_id, original_id) DO NOTHING
+                """
+            )
+        )
+        inserted = int(insert_result.rowcount or 0)
+        count_result = await db.execute(
+            text(
+                """
+                UPDATE aggregated_videos av
+                SET source_count = counts.cnt
+                FROM (
+                    SELECT aggregated_video_id, count(*) AS cnt
+                    FROM aggregated_sources
+                    GROUP BY aggregated_video_id
+                ) counts
+                WHERE av.id = counts.aggregated_video_id
+                  AND av.source_count <> counts.cnt
+                """
+            )
+        )
+        fixed = int(count_result.rowcount or 0)
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+    after = int((await db.execute(orphan_sql)).scalar_one() or 0)
+    logger.info(
+        "孤儿来源修复完成: before=%d after=%d inserted=%d source_count_fixed=%d",
+        before,
+        after,
+        inserted,
+        fixed,
+    )
+    return {
+        "orphan_before": before,
+        "orphan_after": after,
+        "sources_inserted": inserted,
+        "source_count_fixed": fixed,
+    }
 
 
 async def incrementally_update_aggregated_tables(
@@ -630,7 +719,6 @@ async def incrementally_update_aggregated_tables(
                 AggregatedVideoV3.norm_title.in_(list(affected_norm_titles))
             )
         )
-        await db.commit()
 
         # 2. 查询这些 norm_title 的原始记录
         result = await db.execute(
@@ -638,7 +726,8 @@ async def incrementally_update_aggregated_tables(
         )
         records = result.scalars().all()
         if not records:
-            logger.info("增量聚合无对应原始记录，跳过")
+            logger.info("增量聚合无对应原始记录，提交删除后跳过")
+            await db.commit()
             return True
 
         # 3. 聚合去重（含 year=None 回填）+ 视频级分类投票
@@ -696,7 +785,6 @@ async def incrementally_update_aggregated_tables(
                 ),
                 video_rows,
             )
-            await db.commit()
 
             batch_norms = {row["norm_title"] for row in video_rows}
             id_rows = (
@@ -730,11 +818,9 @@ async def incrementally_update_aggregated_tables(
                 })
                 if len(source_rows) >= _INSERT_BATCH:
                     await db.execute(src_table.insert(), source_rows)
-                    await db.commit()
                     source_rows = []
         if source_rows:
             await db.execute(src_table.insert(), source_rows)
-            await db.commit()
 
         from app.services.catalog.category_links import refresh_remote_source_counts
 
@@ -753,7 +839,8 @@ async def incrementally_update_aggregated_tables(
         return True
 
     except Exception as exc:
-        logger.exception("增量聚合失败: %s", exc)
+        await db.rollback()
+        logger.exception("增量聚合失败，已回滚本轮聚合: %s", exc)
         return False
 
 

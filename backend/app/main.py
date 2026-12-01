@@ -37,7 +37,11 @@ from app.services.operations.listen_manager import listen_manager
 from app.services.operations.maintenance import maintenance_coordinator
 from app.services.sources.source_client import close_shared_clients
 from app.services.shared.tls import get_ssl_context
-from app.services.catalog.aggregator import migrate_video_cache_norm_title, refresh_aggregated_view
+from app.services.catalog.aggregator import (
+    migrate_video_cache_norm_title,
+    refresh_aggregated_view,
+    repair_orphan_aggregate_sources,
+)
 
 
 DEFAULT_SYSTEM_CATEGORIES = [
@@ -550,7 +554,7 @@ async def lifespan(app: FastAPI):
         await migrate_video_cache_norm_title(db)
     await _init_default_categories()
 
-    # Phase 2: 首次启动或表为空时，后台重建聚合中间表
+    # Phase 2: 空表时后台重建；非空表只检查一次孤儿来源，异常时后台补齐
     async def _bootstrap_aggregated_tables():
         try:
             async with async_session_factory() as db:
@@ -564,8 +568,12 @@ async def lifespan(app: FastAPI):
                     logger = logging.getLogger(__name__)
                     logger.info("聚合中间表为空，启动后台重建")
                     await refresh_aggregated_view(db)
+                else:
+                    # 正常启动只做一次轻量孤儿检查；有异常时在后台补齐，
+                    # 不阻塞 API 就绪，也不替代原子重建。
+                    await repair_orphan_aggregate_sources(db)
         except Exception:
-            logging.getLogger(__name__).exception("后台聚合中间表重建失败")
+            logging.getLogger(__name__).exception("后台聚合中间表启动检查失败")
 
     asyncio.create_task(_bootstrap_aggregated_tables())
     _maybe_enable_stack_dump()
