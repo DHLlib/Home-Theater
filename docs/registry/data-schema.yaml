@@ -437,7 +437,7 @@ db_models:
   - name: AggregatedSource
     table: aggregated_sources
     owner: backend
-    description: 聚合视频来源中间表（来源维度）
+    description: 聚合视频来源中间表（来源维度）；全量/增量重建均与视频同事务提交
     fields:
       - name: id
         type: Integer
@@ -756,6 +756,25 @@ db_models:
       - name: last_seen_at
         type: DateTime
     notes: 连续两轮未被资源站返回才删除对应 video_cache 行
+
+  - name: CleanupRecoveryTitle
+    table: cleanup_recovery_titles
+    owner: backend
+    description: 清理删除缓存后、聚合刷新前的待刷新标题恢复标记
+    fields:
+      - name: norm_title
+        type: String
+        pk: true
+      - name: created_at
+        type: DateTime
+        default: datetime.utcnow
+      - name: updated_at
+        type: DateTime
+        default: datetime.utcnow
+        onupdate: datetime.utcnow
+    notes: |
+      与 video_cache 删除写在同一个事务；启动时按这些 norm_title 做增量聚合刷新，
+      成功后删除。只覆盖 cache.cleanup；其它来源的陈旧数据由只读审计发现。
 
 
 pydantic_schemas:

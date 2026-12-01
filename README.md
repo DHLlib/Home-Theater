@@ -22,6 +22,9 @@
 
 - 多源并发采集，按「规范化名称 + 年份」聚合去重；首页与搜索走本地预聚合表
 - 聚合行按 `(norm_title, year)` 唯一，增量刷新走 upsert，并发写入不会让整批失败
+- **聚合原子写入**：全量重建和增量刷新都在单事务内完成视频与来源，进程重启不会留下孤儿行
+- **启动自愈**：空表自动重建；清理恢复标记自动重放；孤儿来源后台补齐
+- **陈旧来源审计**：每 24 小时只读检查一次聚合来源是否仍指向缓存，异常只报告不误删
 - 站点健康探测、自动禁用 / 恢复；增量抓取单次限 30 页，避免和前台抢资源
 
 **分类**
@@ -51,7 +54,8 @@
 **体验与运维**
 
 - **清除失效资源**：全站扫描（按 id 游标断点续跑），连续两轮都没被资源站返回才删除；
-  后台任务 + 进度条，可随时停止；四档限速（省流 2 / 标准 6 / 快速 16 请求每秒）避免占满带宽
+  删除缓存与恢复标记同事务，重启后自动刷新受影响聚合；后台任务 + 进度条，可随时停止；
+  三档滑动条限速（省流 2 / 标准 6 / 快速 16 请求每秒）避免占满带宽
 - **批量补全 videolist**：后台任务（全站约 8–10 分钟）+ 状态接口轮询进度，
   任务结束才刷新统计；资源站连续返回 403 时单站熔断跳过，不拖垮整轮补全；
   后端重启后未完成的任务标记为「已中断」
@@ -124,7 +128,7 @@ docker compose up --build -d
 | `python scripts/verify.py` | 提交前质量门：静态检查 + 前端测试 |
 | `python scripts/verify.py --full` | 完整验收：再加后端 PostgreSQL 测试与生产构建 |
 | `python scripts/verify.py --install-hook` | 安装本地 pre-commit 质量门 |
-| `backend/.venv/Scripts/python.exe backend/scripts/audit_aggregated.py` | 聚合表只读一致性审计 |
+| `backend/.venv/Scripts/python.exe backend/scripts/audit_aggregated.py` | 聚合表一致性 + 陈旧来源只读审计 |
 | `cd backend && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload` | 后端开发 |
 | `cd frontend && npm run dev` | 前端开发 |
 | `cd frontend && npm run build` | 构建前端 |
@@ -150,6 +154,7 @@ Home Theater/
 
 - [部署与数据库配置](docs/setup.md)
 - [开发与质量规则](CONTRIBUTING.md)
+- [聚合一致性与中断恢复](docs/architecture/aggregation-recovery.md)
 - [缺陷、返工与重复修改复盘](docs/quality-retrospective.md)
 - [踩坑记录](docs/lessons-learned.md)
 - 项目规范（含性能检查清单）：本地 `AGENTS.md`（个人文件，不入库）

@@ -53,9 +53,11 @@
 | 按需媒体分析 | `media_analysis.py`、`useAutoMediaAnalysis` | 打开详情自动逐批分析，每批最多 2 源；关闭详情停止后续，不全库采样、不下载未选源分片 |
 | 播放保护与轻量增强 | `playback_guard.py`、`playback_enhancement.py` | 播放时后台任务退让；可选 Lanczos + Unsharp，单 ffmpeg 进程、失败回退原源 |
 | 分类设置单页 | `components/category-settings/CategorySettings.tsx` | 左系统树 + 右已挂载/可挂载（按站点分组）；新增/改名/删除、手动勾选挂载、搜索结果全选、后端队列状态、0 内容分类保留 |
-| 清除失效资源 | `videos.cleanup_expired` + `cleanup_candidates` 表 | 全站游标分页后台任务，连续两轮缺失才删；四档限速；可停止续跑 |
+| 清除失效资源 | `videos.cleanup_expired` + `cleanup_candidates` 表 | 全站游标分页后台任务，连续两轮缺失才删；三档滑动条限速；可停止续跑；删除缓存与 `cleanup_recovery_titles` 标记同事务 |
 | 播放加速 | `services/stream_accel.py`, `api/play.py` | m3u8 分片经后端并发预取 + LRU 缓存，绕过 CDN 单连接限速；默认关闭 |
-| 聚合并发保护 | `aggregator.py` advisory lock + upsert | 跨进程串行重建；增量写入 upsert，避免唯一键冲突整批失败 |
+| 聚合并发与原子性 | `aggregator.py` advisory lock + upsert + 单事务 | 跨进程串行重建；全量/增量的视频与来源同事务提交，失败整体回滚，不再产生孤儿行 |
+| 聚合中断恢复 | `main._bootstrap_aggregated_tables`、`cleanup_recovery_titles`、`repair_orphan_aggregate_sources` | 空表重建；清理标记重放；孤儿来源后台补齐并校正 `source_count` |
+| 聚合陈旧来源审计 | `audit_stale_aggregate_sources`、`scripts/audit_aggregated.py` | 启动时最多每 24h 只读检查来源是否仍指向 `video_cache`；只报告，不自动删除 |
 | 性能与可观测 | `services/tls.py`、共享客户端池、`event_loop_lag`、`slow_request` | 见 §15 性能检查清单 |
 | 统一站点运维 | `services/maintenance.py`、`api/maintenance.py`、`hooks/useMaintenance.ts`、`pages/Ops.tsx`、`components/ops/*` | 全量/增量/补全/清理统一 job_id、去重、取消、进度与中断恢复；SSE + GET 快照；手动探测写健康日志但不改变自动禁用计数 |
 | videolist 批量补全进度 | `crawler.run_fill_job` + `detail.fill` 任务 | 手动与每日本地 04:00 定时共用协调器；`details.fill` 保留 FillStatus；401/403 单站熔断，WAF 人机校验按 10/30/60 秒退避重试；取消与重启中断分别展示 |

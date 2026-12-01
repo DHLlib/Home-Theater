@@ -777,7 +777,7 @@ endpoints:
         required: false
     response_schema: null
     consumers: []
-    notes: 立即返回；连续两轮缺失才删除；游标存 app_config 断点续跑
+    notes: 立即返回；连续两轮缺失才删除；游标存 app_config 断点续跑；删除 video_cache 与 cleanup_recovery_titles 标记同事务，启动时重放
 
   - id: API-VIDEOS-CLEANUP-STATUS
     path: /api/videos/cleanup-expired/status
