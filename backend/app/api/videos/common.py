@@ -16,6 +16,7 @@ import time
 
 from fastapi import Request
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import async_session_factory
@@ -97,65 +98,171 @@ async def _evict_video_cache_overflow(db) -> None:
 
 
 # ------------------------------------------------------------------
-# 隐藏集合缓存：禁用/启用站点时主动失效，另有 60 秒兜底 TTL。
-# 集合落在 hidden_videos 表中，避免每次列表都跑相关 NOT EXISTS 子查询。
+# 隐藏集合投影：禁用站点 / 禁用分类的视频落在 hidden_videos 表，
+# 列表只做一次 NOT EXISTS 判断，避免每次列表跑相关子查询。
+#
+# 重建成本很高（全量扫 160 万行 aggregated_sources，实测约 2 秒，加
+# DELETE 与 4.8 万行 INSERT 约 3–6 秒），原先放在请求路径里每 60 秒
+# 重建一次：并发请求排在 _hidden_refresh_lock 上，而聚合的级联删除
+# 又锁住相关行，首屏 / 搜索实测 30–42 秒超时。现在请求路径只读表，
+# 重建统一交给后台单飞任务（事件触发 + 5 分钟兜底）。
 # ------------------------------------------------------------------
 
+_HIDDEN_REFRESH_INTERVAL = 300.0  # 兜底后台刷新间隔（秒）
+_HIDDEN_REFRESH_DEBOUNCE = 0.5  # 启停事件后的合并延迟（秒）
+_HIDDEN_REFRESH_RETRIES = 3
+_HIDDEN_LOCK_TIMEOUT = "5s"  # 与聚合的级联删除抢锁时让位，不拖成长事务
+_HIDDEN_RETRY_BACKOFF = 30.0
+
 _hidden_cache: tuple[float, list[int]] | None = None
-_HIDDEN_CACHE_TTL = 60.0
 _hidden_refresh_lock = asyncio.Lock()
+_hidden_refresh_task: asyncio.Task | None = None
+_hidden_stale = True
+_hidden_backoff_until = 0.0
+
+_HIDDEN_NEEDED_SQL = text(
+    """
+    SELECT EXISTS (SELECT 1 FROM sites WHERE enabled = false)
+        OR EXISTS (
+            SELECT 1
+            FROM system_categories c
+            LEFT JOIN system_categories p ON p.id = c.parent_id
+            WHERE c.enabled = false
+               OR (p.id IS NOT NULL AND p.enabled = false)
+        )
+    """
+)
+
+_HIDDEN_REBUILD_SQL = text(
+    """
+    INSERT INTO hidden_videos (video_id)
+    SELECT video_id
+    FROM (
+        -- 站点禁用：视频只剩禁用站点来源时隐藏
+        SELECT s.aggregated_video_id AS video_id
+        FROM aggregated_sources s
+        WHERE s.site_id IN (
+            SELECT id FROM sites WHERE enabled = false
+        )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM aggregated_sources o
+            WHERE o.aggregated_video_id = s.aggregated_video_id
+              AND o.site_id NOT IN (
+                  SELECT id FROM sites WHERE enabled = false
+              )
+        )
+        GROUP BY s.aggregated_video_id
+
+        UNION
+
+        -- 分类禁用：父分类禁用时连同子分类一起隐藏
+        SELECT vc.video_id
+        FROM video_categories vc
+        JOIN system_categories c ON c.id = vc.category_id
+        LEFT JOIN system_categories p ON p.id = c.parent_id
+        WHERE c.enabled = false
+           OR (p.id IS NOT NULL AND p.enabled = false)
+    ) hidden_rows
+    ON CONFLICT (video_id) DO NOTHING
+    """
+)
+
+
+def _mark_hidden_refreshed() -> None:
+    global _hidden_cache, _hidden_stale, _hidden_backoff_until
+    _hidden_cache = (time.monotonic(), [])
+    _hidden_stale = False
+    _hidden_backoff_until = 0.0
 
 
 async def refresh_hidden_videos() -> None:
-    """Rebuild hidden_videos in its own short transaction."""
-    async with async_session_factory() as hidden_db:
-        await hidden_db.execute(text("DELETE FROM hidden_videos"))
-        await hidden_db.execute(
-            text(
-                """
-                INSERT INTO hidden_videos (video_id)
-                SELECT video_id
-                FROM (
-                    -- 站点禁用：视频只剩禁用站点来源时隐藏
-                    SELECT s.aggregated_video_id AS video_id
-                    FROM aggregated_sources s
-                    WHERE s.site_id IN (
-                        SELECT id FROM sites WHERE enabled = false
+    """重建 hidden_videos（后台调用，不占用请求路径）。
+
+    - 没有禁用站点/分类时只清空表，不白扫 160 万行来源；
+    - 被聚合的级联删除短暂锁住时按 lock_timeout 让位并重试。
+    """
+    global _hidden_backoff_until
+
+    async with _hidden_refresh_lock:
+        for attempt in range(1, _HIDDEN_REFRESH_RETRIES + 1):
+            try:
+                begin = time.monotonic()
+                hidden_rows = 0
+                async with async_session_factory() as hidden_db:
+                    needed = bool(await hidden_db.scalar(_HIDDEN_NEEDED_SQL))
+                    await hidden_db.execute(
+                        text(f"SET LOCAL lock_timeout = '{_HIDDEN_LOCK_TIMEOUT}'")
                     )
-                      AND NOT EXISTS (
-                        SELECT 1
-                        FROM aggregated_sources o
-                        WHERE o.aggregated_video_id = s.aggregated_video_id
-                          AND o.site_id NOT IN (
-                              SELECT id FROM sites WHERE enabled = false
-                          )
-                      )
-                    GROUP BY s.aggregated_video_id
+                    await hidden_db.execute(text("DELETE FROM hidden_videos"))
+                    if needed:
+                        await hidden_db.execute(_HIDDEN_REBUILD_SQL)
+                        hidden_rows = await hidden_db.scalar(
+                            text("SELECT count(*) FROM hidden_videos")
+                        )
+                    await hidden_db.commit()
+                _mark_hidden_refreshed()
+                logger.info(
+                    "隐藏集合重建完成: rows=%d elapsed=%.2fs",
+                    hidden_rows,
+                    time.monotonic() - begin,
+                )
+                return
+            except (IntegrityError, OperationalError) as exc:
+                if attempt >= _HIDDEN_REFRESH_RETRIES:
+                    _hidden_backoff_until = time.monotonic() + _HIDDEN_RETRY_BACKOFF
+                    logger.warning(
+                        "重建隐藏集合失败（已重试 %d 次），%d 秒后再试: %s",
+                        attempt,
+                        int(_HIDDEN_RETRY_BACKOFF),
+                        exc,
+                    )
+                    return
+                await asyncio.sleep(_HIDDEN_REFRESH_DEBOUNCE * attempt)
 
-                    UNION
 
-                    -- 分类禁用：父分类禁用时连同子分类一起隐藏
-                    SELECT vc.video_id
-                    FROM video_categories vc
-                    JOIN system_categories c ON c.id = vc.category_id
-                    LEFT JOIN system_categories p ON p.id = c.parent_id
-                    WHERE c.enabled = false
-                       OR (p.id IS NOT NULL AND p.enabled = false)
-                ) hidden_rows
-                ON CONFLICT (video_id) DO NOTHING
-                """
-            )
-        )
-        await hidden_db.commit()
+async def _refresh_hidden_later(delay: float) -> None:
+    try:
+        await asyncio.sleep(delay)
+        await refresh_hidden_videos()
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - 后台任务异常不能抛给事件循环
+        logger.exception("后台重建隐藏集合异常")
+
+
+def _schedule_hidden_refresh(delay: float = _HIDDEN_REFRESH_DEBOUNCE) -> None:
+    """调度一次后台重建（单飞 + 失败退避）；没有运行中的事件循环时跳过。"""
+    global _hidden_refresh_task
+    if _hidden_refresh_task is not None and not _hidden_refresh_task.done():
+        return
+    if time.monotonic() < _hidden_backoff_until:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _hidden_refresh_task = loop.create_task(_refresh_hidden_later(delay))
+
+
+def warm_hidden_videos() -> None:
+    """启动时把隐藏集合重建排到后台，首屏请求不承担这次全表扫描。"""
+    _schedule_hidden_refresh(0.0)
 
 
 def invalidate_hidden_video_cache() -> None:
-    global _hidden_cache
-    _hidden_cache = None
+    """配置变更后标记隐藏集合过期，合并到一次后台重建。"""
+    global _hidden_stale
+    _hidden_stale = True
+    _schedule_hidden_refresh()
 
 
 async def _hidden_video_filter(db: AsyncSession) -> bool:
-    """确保 hidden_videos 新鲜；返回是否需要应用隐藏过滤。"""
+    """返回是否需要应用隐藏过滤；请求路径不再同步重建 hidden_videos。
+
+    进程内首次使用（冷启动、或后台预热失败）时同步建一次，避免集合为空
+    放行已禁用内容；之后一律后台刷新，请求只承担两次轻量查询。
+    """
     global _hidden_cache
 
     disabled_ids = await _disabled_site_ids(db)
@@ -179,11 +286,16 @@ async def _hidden_video_filter(db: AsyncSession) -> bool:
         return False
 
     now = time.monotonic()
-    if _hidden_cache is None or (now - _hidden_cache[0]) >= _HIDDEN_CACHE_TTL:
-        async with _hidden_refresh_lock:
-            if _hidden_cache is None or (time.monotonic() - _hidden_cache[0]) >= _HIDDEN_CACHE_TTL:
-                await refresh_hidden_videos()
-                _hidden_cache = (time.monotonic(), [])
+    if _hidden_cache is None:
+        if _hidden_refresh_task is not None and not _hidden_refresh_task.done():
+            # 后台正在建：先按现有集合过滤，不阻塞请求。
+            return True
+        if now < _hidden_backoff_until:
+            # 上次重建失败过，退避期内不重试，避免每个请求都卡一组重试。
+            return True
+        await refresh_hidden_videos()
+    elif _hidden_stale or (now - _hidden_cache[0]) >= _HIDDEN_REFRESH_INTERVAL:
+        _schedule_hidden_refresh()
 
     return True
 

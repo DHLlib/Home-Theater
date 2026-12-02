@@ -62,6 +62,13 @@ def _isolate_maintenance_dependencies(monkeypatch):
     for module in (sites, videos_common, videos_admin, videos_cleanup, scheduler, site_deleter):
         monkeypatch.setattr(module, "async_session_factory", async_session_factory)
     videos_common._hidden_cache = None
+    videos_common._hidden_stale = True
+    videos_common._hidden_backoff_until = 0.0
+    # 上一个测试可能排了后台重建任务，不能让它跑在下一个测试的库上。
+    pending_hidden_refresh = videos_common._hidden_refresh_task
+    if pending_hidden_refresh is not None and not pending_hidden_refresh.done():
+        pending_hidden_refresh.cancel()
+    videos_common._hidden_refresh_task = None
     monkeypatch.setattr(maintenance_coordinator, "_db_factory", async_session_factory)
 
     async def _discard_event(channel, event):

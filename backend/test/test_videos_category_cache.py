@@ -6,6 +6,10 @@
 - 聚合表为空时：带分类返回空列表（不 fallback 到实时路径），不带分类返回 None
 """
 
+import asyncio
+import contextlib
+import time
+
 import pytest
 
 from app.api.videos import common as videos
@@ -314,4 +318,44 @@ async def test_disabled_category_hides_videos(db_session, monkeypatch):
         hidden = await db_session.get(HiddenVideo, video.id)
         assert hidden is not None
     finally:
+        videos._hidden_cache = None
+
+
+async def test_hidden_filter_never_blocks_on_rebuild(db_session, monkeypatch):
+    """性能回归：请求路径不得等待 hidden_videos 重建。
+
+    重建要全量扫 160 万行 aggregated_sources，曾经放在请求里并和聚合的
+    级联删除抢锁，首屏 / 搜索实测 30–42 秒超时。
+    """
+    await _make_site(db_session, 1)
+    db_session.add(
+        SystemCategory(id=10, parent_id=None, name="连续剧", enabled=False)
+    )
+    await db_session.commit()
+
+    started = asyncio.Event()
+
+    async def _slow_rebuild() -> None:
+        started.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(videos, "refresh_hidden_videos", _slow_rebuild)
+    videos._hidden_cache = (time.monotonic(), [])
+    videos._hidden_stale = True
+    try:
+        begin = time.monotonic()
+        assert await videos._hidden_video_filter(db_session) is True
+        elapsed = time.monotonic() - begin
+        assert elapsed < 1.0, f"请求路径同步等待重建 {elapsed:.2f}s"
+        assert not started.is_set(), "重建不应在请求路径里执行"
+        scheduled = videos._hidden_refresh_task
+        assert scheduled is not None and not scheduled.done()
+    finally:
+        task = videos._hidden_refresh_task
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        videos._hidden_refresh_task = None
+        videos._hidden_stale = True
         videos._hidden_cache = None

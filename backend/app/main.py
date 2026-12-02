@@ -613,6 +613,10 @@ async def lifespan(app: FastAPI):
         await db.commit()
 
     asyncio.create_task(_bootstrap_aggregated_tables())
+    # 隐藏集合重建全量扫 160 万行来源，不能落在首屏请求里：启动即排到后台。
+    from app.api.videos.common import warm_hidden_videos
+
+    warm_hidden_videos()
     _maybe_enable_stack_dump()
     loop_lag_task = asyncio.create_task(_loop_lag_watchdog())
 
