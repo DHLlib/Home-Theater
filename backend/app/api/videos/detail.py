@@ -2,6 +2,8 @@ import asyncio
 import time
 from datetime import timedelta
 
+import httpx
+
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import (
     and_,
@@ -45,6 +47,75 @@ from .common import (
 )
 
 router = APIRouter(prefix="/videos", tags=["videos"])
+
+
+# 详情失败原因的统一文案：前端可读，日志里同时保留原始异常。
+DETAIL_FAILURE_TIMEOUT = "请求超时"
+DETAIL_FAILURE_UNREACHABLE = "站点不可达"
+DETAIL_FAILURE_EMPTY = "详情为空"
+DETAIL_FAILURE_PARSE = "播放串解析失败"
+DETAIL_FAILURE_NO_SITE = "站点不存在"
+DETAIL_FAILURE_UNKNOWN = "详情获取失败"
+
+
+def _failure_text(exc: BaseException | None) -> str:
+    """把底层异常归一化为可读中文；原始异常由调用方写入日志。"""
+    if exc is None:
+        return DETAIL_FAILURE_UNKNOWN
+    # ConnectTimeout 同时属于“连接失败”和“超时”，按用户体感优先判为不可达。
+    if isinstance(
+        exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.ProxyError)
+    ):
+        return DETAIL_FAILURE_UNREACHABLE
+    if isinstance(
+        exc,
+        (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException),
+    ):
+        return DETAIL_FAILURE_TIMEOUT
+    return DETAIL_FAILURE_UNKNOWN
+
+
+def _failed_source(
+    source_ref: SourceRef,
+    site: Site | None,
+    reason: str,
+    *,
+    title: str,
+    started_at: float,
+    detail: str | None = None,
+) -> FailedSource:
+    """构造失败来源并记录 warning；结构仍是 site_id/site_name/error。"""
+    logger.warning(
+        "detail_source_failed title=%s site_id=%s site_name=%s reason=%s "
+        "elapsed=%.3fs detail=%s",
+        title,
+        source_ref.site_id,
+        site.name if site else None,
+        reason,
+        time.monotonic() - started_at,
+        detail or "-",
+    )
+    return FailedSource(
+        site_id=source_ref.site_id,
+        site_name=site.name if site else None,
+        error=reason,
+    )
+
+
+def _parse_play_url(play_raw: str) -> tuple[list[dict], str | None]:
+    """解析播放串；返回 (episodes, 失败详情)。空串/无集数都算解析失败。"""
+    if not play_raw:
+        return [], "play_url_raw empty"
+    try:
+        parsed = parse_episodes(play_raw)
+    except ValueError as exc:
+        return [], str(exc)
+    if not parsed:
+        return [], "no episodes parsed"
+    return [
+        {"ep_name": e.ep_name, "url": e.url, "suffix": e.suffix, "index": e.index}
+        for e in parsed
+    ], None
 
 
 _DETAIL_REFRESH_INFLIGHT: set[tuple[int, str]] = set()
@@ -168,7 +239,7 @@ async def video_detail(
         if await db.scalar(hidden_query.limit(1)) is not None:
             raise HTTPException(status_code=404, detail="video not found")
 
-    # 回退：sources 为空时按 title+year 查 VideoCache 补全
+    # 回退：sources 为空时按 title+year 查 VideoCache 补全（保留既有契约）
     sources = req.sources
     if not sources and req.title:
         cache_q = select(VideoCache).where(VideoCache.title == req.title)
@@ -182,6 +253,12 @@ async def video_detail(
             SourceRef(site_id=r.site_id, original_id=r.original_id)
             for r in cache_result.scalars().all()
         ]
+        logger.info(
+            "detail_sources_fallback title=%s year=%s sources=%d",
+            req.title,
+            req.year,
+            len(sources),
+        )
 
     # AC-033: 对传入的 sources 也支持按 site_id 过滤
     sources = _filter_sources_by_site_id(sources, site_id)
@@ -212,13 +289,16 @@ async def video_detail(
             for row in cached_rows.scalars().all()
         }
 
-    async def fetch_one(source_ref):
+    async def fetch_one(source_ref: SourceRef, source_started: float):
         site = sites.get(source_ref.site_id)
         if not site:
-            return None, None, FailedSource(
-                site_id=source_ref.site_id,
-                site_name=None,
-                error="site not found",
+            return None, None, _failed_source(
+                source_ref,
+                None,
+                DETAIL_FAILURE_NO_SITE,
+                title=req.title,
+                started_at=source_started,
+                detail="site row missing",
             )
 
         # 1. 查缓存（已在上面批量取好，这里不再碰数据库）
@@ -235,15 +315,16 @@ async def video_detail(
         if cached is not None and cached.play_url_raw:
             if not cache_valid:
                 _schedule_detail_refresh(site, source_ref.original_id)
-            episodes = []
-            try:
-                parsed = parse_episodes(cached.play_url_raw)
-                episodes = [
-                    {"ep_name": e.ep_name, "url": e.url, "suffix": e.suffix, "index": e.index}
-                    for e in parsed
-                ]
-            except ValueError:
-                pass
+            episodes, parse_detail = _parse_play_url(cached.play_url_raw)
+            if parse_detail is not None:
+                return None, None, _failed_source(
+                    source_ref,
+                    site,
+                    DETAIL_FAILURE_PARSE,
+                    title=req.title,
+                    started_at=source_started,
+                    detail=parse_detail,
+                )
             return {
                 "site_id": cached.site_id,
                 "site_name": site.name,
@@ -271,23 +352,26 @@ async def video_detail(
             try:
                 items = await client.videolist(ids=[source_ref.original_id], op="detail_resolve")
                 if not items:
-                    return None, None, FailedSource(
-                        site_id=site.id,
-                        site_name=site.name,
-                        error="empty detail response",
+                    return None, None, _failed_source(
+                        source_ref,
+                        site,
+                        DETAIL_FAILURE_EMPTY,
+                        title=req.title,
+                        started_at=source_started,
+                        detail="empty detail response",
                     )
                 item = items[0]
                 play_raw = item.get("play_url_raw", "")
-                episodes = []
-                if play_raw:
-                    try:
-                        episodes = parse_episodes(play_raw)
-                    except ValueError as exc:
-                        return None, None, FailedSource(
-                            site_id=site.id,
-                            site_name=site.name,
-                            error=f"parse error: {exc}",
-                        )
+                episodes, parse_detail = _parse_play_url(play_raw)
+                if parse_detail is not None:
+                    return None, None, _failed_source(
+                        source_ref,
+                        site,
+                        DETAIL_FAILURE_PARSE,
+                        title=req.title,
+                        started_at=source_started,
+                        detail=parse_detail,
+                    )
 
                 data = {
                     "site_id": site.id,
@@ -301,10 +385,7 @@ async def video_detail(
                     "actors": item.get("actors"),
                     "director": item.get("director"),
                     "type_name": item.get("type_name") or item.get("type"),
-                    "episodes": [
-                        {"ep_name": e.ep_name, "url": e.url, "suffix": e.suffix, "index": e.index}
-                        for e in episodes
-                    ],
+                    "episodes": episodes,
                 }
                 cache_entry = {
                     "site_id": site.id,
@@ -325,29 +406,61 @@ async def video_detail(
                 }
                 return data, cache_entry, None
             except Exception as exc:
-                return None, None, FailedSource(
-                    site_id=site.id,
-                    site_name=site.name,
-                    error=str(exc),
+                return None, None, _failed_source(
+                    source_ref,
+                    site,
+                    _failure_text(exc),
+                    title=req.title,
+                    started_at=source_started,
+                    detail=repr(exc),
                 )
 
+    async def timed_fetch_one(source_ref: SourceRef):
+        """单来源 6 秒预算；超时与未预期异常也归一化为可读原因。"""
+        source_started = time.monotonic()
+        try:
+            return await asyncio.wait_for(
+                fetch_one(source_ref, source_started), timeout=6
+            )
+        except asyncio.TimeoutError:
+            return None, None, _failed_source(
+                source_ref,
+                sites.get(source_ref.site_id),
+                DETAIL_FAILURE_TIMEOUT,
+                title=req.title,
+                started_at=source_started,
+                detail="per-source timeout 6s",
+            )
+        except Exception as exc:  # noqa: BLE001 - 来源失败不能拖垮整个详情
+            return None, None, _failed_source(
+                source_ref,
+                sites.get(source_ref.site_id),
+                _failure_text(exc),
+                title=req.title,
+                started_at=source_started,
+                detail=repr(exc),
+            )
+
     requested = list(sources)
-    tasks = [asyncio.wait_for(fetch_one(s), timeout=6) for s in requested]
-    results = await asyncio.gather(*tasks, return_exceptions=True)
+    results = await asyncio.gather(
+        *(timed_fetch_one(s) for s in requested), return_exceptions=True
+    )
 
     sources = []
     cache_entries = []
     failed_sources = []
     for ref, raw in zip(requested, results):
         if isinstance(raw, Exception):
-            site = sites.get(ref.site_id)
-            failed_sources.append(
-                FailedSource(
-                    site_id=ref.site_id,
-                    site_name=site.name if site else None,
-                    error="timeout" if isinstance(raw, asyncio.TimeoutError) else str(raw),
-                ).model_dump()
+            # timed_fetch_one 已兜底；这里只防御未来改动漏掉的异常。
+            failed = _failed_source(
+                ref,
+                sites.get(ref.site_id),
+                _failure_text(raw),
+                title=req.title,
+                started_at=start,
+                detail=repr(raw),
             )
+            failed_sources.append(failed.model_dump())
             continue
         data, cache_entry, error = raw
         if error:
@@ -356,6 +469,15 @@ async def video_detail(
             sources.append(data)
         if cache_entry:
             cache_entries.append(cache_entry)
+
+    if requested and not sources and failed_sources:
+        logger.warning(
+            "detail_all_sources_failed title=%s requested=%d failed=%d elapsed=%.2fs",
+            req.title,
+            len(requested),
+            len(failed_sources),
+            time.monotonic() - start,
+        )
 
     # 多来源共用一个受限连接池；6 秒总预算超时时保留原始 episodes。
     pending = [d for d in sources if d.get("episodes")]
@@ -393,9 +515,6 @@ async def video_detail(
         await db.commit()
         await _evict_video_cache_overflow(db)
 
-    if not sources and failed_sources:
-        raise HTTPException(status_code=502, detail="all sources failed")
-
     elapsed = time.monotonic() - start
     logger.info(
         "api_video_detail_done title=%s sources=%d failed=%d cached=%d elapsed=%.2fs",
@@ -421,12 +540,16 @@ async def video_detail(
             cat_query = cat_query.where(AggregatedVideoV3.year == req.year)
         system_category = (await db.execute(cat_query.limit(1))).scalar_one_or_none()
 
-    return DetailResponse(
+    # 契约：单源（甚至全部来源）失败也返回 200，失败明细放在 failed_sources；
+    # 不再用 502 让前端把“加载失败”渲染成“没有源”。
+    payload = DetailResponse(
         title=req.title,
         year=req.year,
         sources=sources,
         system_category=system_category,
-    )
+    ).model_dump()
+    payload["failed_sources"] = failed_sources
+    return payload
 
 
 # ------------------------------------------------------------------
