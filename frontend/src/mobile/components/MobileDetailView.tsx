@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useDetailQuery } from "../../hooks/useVideos";
 import {
@@ -23,7 +23,7 @@ import SourceBadges from "../../components/SourceBadges";
 import MobileEpisodeSheet from "./MobileEpisodeSheet";
 import PosterImage from "../../components/PosterImage";
 import PosterEmpty from "../../components/PosterEmpty";
-import { cleanIntro } from "../../components/DetailContent";
+import { cleanIntro, describeDetailError, describeSourceError } from "../../components/DetailContent";
 import { displayYear } from "../../utils/year";
 import type {
   AggregatedVideo,
@@ -41,6 +41,43 @@ interface DetailState {
 
 function sourceKey(s: SourceDetail | SourceRef): string {
   return `${s.site_id}-${s.original_id}`;
+}
+
+const sourceStateStyle: CSSProperties = {
+  marginTop: 16,
+  padding: "14px 16px",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: 8,
+  border: "1px solid var(--border)",
+  borderRadius: 12,
+  background: "var(--bg-surface)",
+  color: "var(--text-secondary)",
+  fontSize: 13,
+};
+
+const sourceStateTitleStyle: CSSProperties = {
+  color: "var(--text-primary)",
+  fontSize: 14,
+  fontWeight: 600,
+};
+
+const retryButtonStyle: CSSProperties = {
+  minHeight: 44,
+  minWidth: 88,
+};
+
+const failedListStyle: CSSProperties = {
+  margin: 0,
+  paddingLeft: 18,
+  display: "grid",
+  gap: 4,
+  lineHeight: 1.5,
+};
+
+function failedSourceLabel(siteName: string | null | undefined, siteId: number) {
+  return siteName?.trim() || `站点 #${siteId}`;
 }
 
 function pickPoster(
@@ -97,12 +134,15 @@ export default function MobileDetailView() {
     [state]
   );
 
-  const { data: detailResp, isLoading } = useDetailQuery(
-    item.title,
-    item.year,
-    item.sources
-  );
+  const {
+    data: detailResp,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useDetailQuery(item.title, item.year, item.sources);
   const detail = detailResp?.sources ?? [];
+  const failedSources = detailResp?.failed_sources ?? [];
   const { data: playSourceResponse } = usePlaySources(item.title, item.year);
   const { data: playbackFeatures } = usePlaybackFeatures();
   const analysisAllowed = playbackFeatures?.media_analysis ?? true;
@@ -198,7 +238,12 @@ export default function MobileDetailView() {
       (s) =>
         s.site_id === source.site_id && s.original_id === source.original_id
     );
-    if (!d || d.episodes.length === 0) {
+    if (!d) {
+      // 详情尚未就绪（整体失败、该来源失败或仍在加载）：不能误报“没有集数”
+      toastError("详情尚未加载，请重试");
+      return;
+    }
+    if (d.episodes.length === 0) {
       toastError("该源暂无可用集数");
       return;
     }
@@ -289,6 +334,18 @@ export default function MobileDetailView() {
     if (s.remarks) parts.push(s.remarks);
     return parts.length > 0 ? parts.join(" · ") : undefined;
   };
+
+  // 无 state 直开 /detail 时没有标题：给出非法入口提示，不渲染空标题空态。
+  // 守卫必须放在所有 hooks 之后，保持 hooks 调用顺序稳定。
+  if (!item.title.trim()) {
+    return (
+      <div className="mobile-detail">
+        <div className="mobile-empty" style={{ padding: 40 }}>
+          <div className="mobile-empty-title">非法入口，请从首页进入。</div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mobile-detail">
@@ -413,9 +470,75 @@ export default function MobileDetailView() {
           </div>
         )}
 
-        {!isLoading && detail.length === 0 && (
-          <div className="mobile-empty" style={{ padding: 40 }}>
-            <div className="mobile-empty-title">暂无可用源信息</div>
+        {/* 详情整体失败：与“确实没有来源”区分，并给出可读原因与重试。 */}
+        {!isLoading && detail.length === 0 && isError && (
+          <div style={sourceStateStyle} role="alert">
+            <div style={sourceStateTitleStyle}>源信息加载失败</div>
+            <div>{describeDetailError(error)}</div>
+            <button
+              type="button"
+              className="dc-btn"
+              style={retryButtonStyle}
+              onClick={() => void refetch()}
+            >
+              重试
+            </button>
+          </div>
+        )}
+
+        {/* 请求本身成功、但所有来源都失败：列出站点与原因。 */}
+        {!isLoading && detail.length === 0 && !isError && failedSources.length > 0 && (
+          <div style={sourceStateStyle} role="alert">
+            <div style={sourceStateTitleStyle}>源信息暂不可用</div>
+            <ul style={failedListStyle}>
+              {failedSources.map((failed) => (
+                <li key={`${failed.site_id}-${failed.error ?? "unknown"}`}>
+                  {failedSourceLabel(failed.site_name, failed.site_id)}：
+                  {describeSourceError(failed.error)}
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              className="dc-btn"
+              style={retryButtonStyle}
+              onClick={() => void refetch()}
+            >
+              重试
+            </button>
+          </div>
+        )}
+
+        {/* 只有请求成功且确实没有来源时才说“暂无可用源信息”。 */}
+        {!isLoading &&
+          detail.length === 0 &&
+          !isError &&
+          failedSources.length === 0 && (
+            <div className="mobile-empty" style={{ padding: 40 }}>
+              <div className="mobile-empty-title">暂无可用源信息</div>
+            </div>
+          )}
+
+        {/* 部分来源失败：保留可用来源列表，同时在顶部给出提示。 */}
+        {detail.length > 0 && failedSources.length > 0 && (
+          <div style={sourceStateStyle}>
+            <div style={sourceStateTitleStyle}>部分来源加载失败</div>
+            <ul style={failedListStyle}>
+              {failedSources.map((failed) => (
+                <li key={`${failed.site_id}-${failed.error ?? "unknown"}`}>
+                  {failedSourceLabel(failed.site_name, failed.site_id)}：
+                  {describeSourceError(failed.error)}
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              className="dc-btn"
+              style={retryButtonStyle}
+              onClick={() => void refetch()}
+            >
+              重试
+            </button>
           </div>
         )}
 
