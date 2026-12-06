@@ -20,6 +20,7 @@ from app.models import (
 
 from . import common
 from .common import _CATEGORY_STATS_TTL, _hidden_video_filter
+from app.services.catalog.video_query import hidden_keep_clauses
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 
@@ -50,20 +51,34 @@ async def category_stats(db: AsyncSession = Depends(get_db)):
     )
     total_query = select(func.count()).select_from(AggregatedVideoV3)
     if hidden:
-        counts_query = counts_query.where(
-            ~exists(
-                select(HiddenVideo.video_id).where(
-                    HiddenVideo.video_id == VideoCategory.video_id
+        # 计数接口的取舍：投影表已有数据时直接读表（最坏是一次配置变更后的
+        # 几秒旧值），只有首次冷启动表为空才做事实内联。列表/详情仍严格
+        # fail-closed；这里避免在过渡窗口对 32 万行投影做相关子查询（实测 2s）。
+        projection_has_rows = common._hidden_projection_is_fresh() or (
+            await db.execute(select(HiddenVideo.video_id).limit(1))
+        ).first() is not None
+        if projection_has_rows:
+            counts_query = counts_query.where(
+                ~exists(
+                    select(HiddenVideo.video_id).where(
+                        HiddenVideo.video_id == VideoCategory.video_id
+                    )
                 )
             )
-        )
-        total_query = total_query.where(
-            ~exists(
-                select(HiddenVideo.video_id).where(
-                    HiddenVideo.video_id == AggregatedVideoV3.id
+            total_query = total_query.where(
+                ~exists(
+                    select(HiddenVideo.video_id).where(
+                        HiddenVideo.video_id == AggregatedVideoV3.id
+                    )
                 )
             )
-        )
+        else:
+            counts_query = counts_query.where(
+                *hidden_keep_clauses(VideoCategory.video_id)
+            )
+            total_query = total_query.where(
+                *hidden_keep_clauses(AggregatedVideoV3.id)
+            )
 
     rows = await db.execute(counts_query)
     # 禁用分类不出现在公开分类栏；父分类禁用时其子分类一并隐藏。

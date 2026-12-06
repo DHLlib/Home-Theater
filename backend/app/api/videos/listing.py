@@ -1,12 +1,14 @@
 import time
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import Response
 from app.errors import validation_error
 from sqlalchemy import (
     Integer,
     String,
     column,
     exists,
+    or_,
     select,
     true,
     values,
@@ -31,6 +33,8 @@ from app.schemas import (
     SourceRef,
 )
 
+from app.services.catalog.video_query import hidden_keep_clauses
+
 from .common import (
     HOME_SECTION_LIMIT,
     HOME_SECTION_SCAN_LIMIT,
@@ -38,7 +42,9 @@ from .common import (
     _detect_mobile,
     _enrich_poster_urls,
     _filter_fields,
+    fast_json,
     _get_page_size,
+    _hidden_projection_is_fresh,
     _hidden_video_filter,
     _load_category_filter_maps,
     _normalize_sort,
@@ -53,7 +59,7 @@ router = APIRouter(prefix="/videos", tags=["videos"])
 
 
 @router.get("/home-sections")
-async def home_sections(db: AsyncSession = Depends(get_db)) -> HomeSectionsResponse:
+async def home_sections(db: AsyncSession = Depends(get_db)) -> Response:
     """按顶级分类返回最新视频；顶级分类按系统分类排序动态生成。"""
     system_by_name, system_by_id, site_mappings = await _load_category_filter_maps(db)
 
@@ -83,7 +89,7 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> HomeSectionsRespo
             system_to_home[info["id"]] = home_category
 
     if not system_to_home:
-        return HomeSectionsResponse(sections=[])
+        return fast_json(HomeSectionsResponse(sections=[]))
 
     category_values = values(
         column("system_id", Integer),
@@ -146,7 +152,7 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> HomeSectionsRespo
         )
         rows.extend((dated + undated)[:HOME_SECTION_SCAN_LIMIT])
     if not rows:
-        return HomeSectionsResponse(sections=[])
+        return fast_json(HomeSectionsResponse(sections=[]))
 
     source_rows = (
         await db.execute(
@@ -199,12 +205,14 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> HomeSectionsRespo
 
     all_items = [item for items in grouped.values() for item in items]
     await _enrich_poster_urls(db, all_items)
-    return HomeSectionsResponse(
-        sections=[
-            HomeSection(category=category, items=grouped[category])
-            for category in home_order
-            if grouped[category]
-        ]
+    return fast_json(
+        HomeSectionsResponse(
+            sections=[
+                HomeSection(category=category, items=grouped[category])
+                for category in home_order
+                if grouped[category]
+            ]
+        )
     )
 
 
@@ -246,13 +254,15 @@ async def list_videos(
             category=category, sites=sites,
         )
         if agg_response is not None:
-            # fields 字段过滤
-            raw_items = [item.model_dump() for item in agg_response.items]
-            filtered = _filter_fields(raw_items, fields)
-            agg_response.items = [AggregatedVideo(**item) for item in filtered]
+            # fields 字段过滤：仅显式请求字段子集时才做序列化往返，
+            # 常规列表不再为每个条目 model_dump → 再次校验（CPU 热点）。
+            if fields:
+                raw_items = [item.model_dump() for item in agg_response.items]
+                filtered = _filter_fields(raw_items, fields)
+                agg_response.items = [AggregatedVideo(**item) for item in filtered]
             elapsed = time.monotonic() - start
             logger.info("api_list_videos_agg items=%d elapsed=%.3fs", len(agg_response.items), elapsed)
-            return agg_response
+            return fast_json(agg_response)
         # 预聚合表为空（首次启动未初始化），fallback 到原实时路径
 
     # 构建 (site_id, type_id) 过滤条件
@@ -272,14 +282,15 @@ async def list_videos(
 
     response = await _query_and_aggregate(db, filters, None, mode, pg, per_page, sort=sort)
 
-    # fields 字段过滤（AC-023）
-    raw_items = [item.model_dump() for item in response.items]
-    filtered = _filter_fields(raw_items, fields)
-    response.items = [AggregatedVideo(**item) for item in filtered]
+    # fields 字段过滤（AC-023）：仅显式请求时做序列化往返
+    if fields:
+        raw_items = [item.model_dump() for item in response.items]
+        filtered = _filter_fields(raw_items, fields)
+        response.items = [AggregatedVideo(**item) for item in filtered]
 
     elapsed = time.monotonic() - start
     logger.info("api_list_videos_done items=%d elapsed=%.2fs", len(response.items), elapsed)
-    return response
+    return fast_json(response)
 
 
 # ------------------------------------------------------------------
@@ -292,13 +303,24 @@ async def recommended_videos(db: AsyncSession = Depends(get_db)) -> AggregatedLi
     try:
         query = select(RecommendedVideo).order_by(RecommendedVideo.id)
         if await _hidden_video_filter(db):
-            query = query.where(
-                ~exists(
-                    select(HiddenVideo.video_id).where(
-                        HiddenVideo.video_id == RecommendedVideo.aggregated_video_id
+            if _hidden_projection_is_fresh():
+                query = query.where(
+                    ~exists(
+                        select(HiddenVideo.video_id).where(
+                            HiddenVideo.video_id == RecommendedVideo.aggregated_video_id
+                        )
                     )
                 )
-            )
+            else:
+                # 投影尚未就绪：按事实过滤；无聚合 id 的历史推荐保持可见。
+                query = query.where(
+                    or_(
+                        RecommendedVideo.aggregated_video_id.is_(None),
+                        *hidden_keep_clauses(
+                            RecommendedVideo.aggregated_video_id
+                        ),
+                    )
+                )
         result = await db.execute(query)
         rows = result.scalars().all()
     except Exception as exc:
@@ -430,15 +452,17 @@ async def search_videos(
                 agg_response = AggregatedListResponse(items=[], failed_sources=[])
 
         if agg_response is not None:
-            raw_items = [item.model_dump() for item in agg_response.items]
-            filtered = _filter_fields(raw_items, fields)
-            agg_response.items = [AggregatedVideo(**item) for item in filtered]
+            # fields 字段过滤：仅显式请求字段子集时才做序列化往返。
+            if fields:
+                raw_items = [item.model_dump() for item in agg_response.items]
+                filtered = _filter_fields(raw_items, fields)
+                agg_response.items = [AggregatedVideo(**item) for item in filtered]
             logger.info(
                 "api_search_videos_agg wd=%s items=%d",
                 wd,
                 len(agg_response.items),
             )
-            return agg_response
+            return fast_json(agg_response)
 
     # 分类过滤（同 list_videos）
     filters = []
@@ -454,14 +478,15 @@ async def search_videos(
 
     response = await _query_and_aggregate(db, filters, wd, mode, pg, per_page, sort=sort)
 
-    # fields 字段过滤（AC-023）
-    raw_items = [item.model_dump() for item in response.items]
-    filtered = _filter_fields(raw_items, fields)
-    response.items = [AggregatedVideo(**item) for item in filtered]
+    # fields 字段过滤（AC-023）：仅显式请求时做序列化往返
+    if fields:
+        raw_items = [item.model_dump() for item in response.items]
+        filtered = _filter_fields(raw_items, fields)
+        response.items = [AggregatedVideo(**item) for item in filtered]
 
     elapsed = time.monotonic() - start
     logger.info("api_search_videos_done items=%d elapsed=%.2fs", len(response.items), elapsed)
-    return response
+    return fast_json(response)
 
 
 # ------------------------------------------------------------------

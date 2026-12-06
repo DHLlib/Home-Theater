@@ -11,6 +11,7 @@ from datetime import datetime
 
 import pytest
 
+from app.api.videos import categories as categories_api
 from app.api.videos import common as videos
 from app.api.videos.common import _query_aggregated_cache
 from sqlalchemy import select
@@ -331,9 +332,18 @@ async def test_disabled_category_hides_videos(db_session, monkeypatch):
     videos._hidden_cache = None
     try:
         assert await videos._hidden_video_filter(db_session) is True
+        task = videos._hidden_refresh_task
+        assert task is not None
+        await asyncio.wait_for(task, timeout=2.0)
         hidden = await db_session.get(HiddenVideo, video.id)
         assert hidden is not None
     finally:
+        task = videos._hidden_refresh_task
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        videos._hidden_refresh_task = None
         videos._hidden_cache = None
 
 
@@ -375,3 +385,55 @@ async def test_hidden_filter_never_blocks_on_rebuild(db_session, monkeypatch):
         videos._hidden_refresh_task = None
         videos._hidden_stale = True
         videos._hidden_cache = None
+
+
+async def test_disabled_category_hidden_even_without_projection(db_session):
+    """投影未就绪时也必须按事实隐藏，不能 fail-open 泄漏禁用分类内容。"""
+    await _make_site(db_session, 1)
+    parent = SystemCategory(id=10, parent_id=None, name="连续剧", enabled=False)
+    child = SystemCategory(id=11, parent_id=10, name="国产剧", enabled=True)
+    other = SystemCategory(id=12, parent_id=None, name="电影", enabled=True)
+    db_session.add_all([parent, child, other])
+    await _add_video(
+        db_session, "禁用分类视频", 2026, [(1, "d-1", 11, "国产剧")], "国产剧"
+    )
+    await _add_video(
+        db_session, "正常视频", 2026, [(1, "e-1", 12, "电影")], "电影"
+    )
+    await db_session.commit()
+
+    videos._hidden_cache = None
+    videos._hidden_stale = True
+    try:
+        resp = await _query_aggregated_cache(
+            db_session, pg=1, per_page=20, category=None, sites=[await db_session.get(Site, 1)]
+        )
+        assert resp is not None
+        assert {item.title for item in resp.items} == {"正常视频"}
+    finally:
+        videos._hidden_cache = None
+
+
+async def test_category_stats_exclude_disabled_site_without_projection(db_session):
+    """分类计数同样不得在投影未就绪时泄漏禁用站点内容。"""
+    await _make_site(db_session, 1, enabled=True)
+    await _make_site(db_session, 2, enabled=False)
+    db_session.add(SystemCategory(id=11, parent_id=None, name="动作片", enabled=True))
+    await _add_video(
+        db_session, "禁用站视频", 2026, [(2, "d-1", 6, "动作片")], "动作片"
+    )
+    await _add_video(
+        db_session, "启用站视频", 2026, [(1, "e-1", 6, "动作片")], "动作片"
+    )
+    await db_session.commit()
+
+    videos._hidden_cache = None
+    videos._hidden_stale = True
+    categories_api.common._category_stats_cache = None
+    try:
+        payload = await categories_api.category_stats(db_session)
+        assert payload["counts"].get("动作片") == 1
+        assert payload["total"] == 1
+    finally:
+        videos._hidden_cache = None
+        categories_api.common._category_stats_cache = None

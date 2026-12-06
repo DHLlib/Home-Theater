@@ -15,6 +15,8 @@ import logging
 import time
 
 from fastapi import Request
+from fastapi.responses import Response
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -176,15 +178,29 @@ def _mark_hidden_refreshed() -> None:
     _hidden_backoff_until = 0.0
 
 
+def _hidden_projection_is_fresh() -> bool:
+    return bool(
+        _hidden_cache is not None
+        and not _hidden_stale
+        and time.monotonic() - _hidden_cache[0] < _HIDDEN_REFRESH_INTERVAL
+    )
+
+
 async def refresh_hidden_videos() -> None:
     """重建 hidden_videos（后台调用，不占用请求路径）。
 
     - 没有禁用站点/分类时只清空表，不白扫 160 万行来源；
-    - 被聚合的级联删除短暂锁住时按 lock_timeout 让位并重试。
+    - 被聚合的级联删除短暂锁住时按 lock_timeout 让位并重试；
+    - 获取锁前后都检查新鲜度，排队等待者不得重复执行全量重建。
     """
     global _hidden_backoff_until
 
+    if _hidden_projection_is_fresh():
+        return
     async with _hidden_refresh_lock:
+        # 等待锁期间另一个后台任务可能已成功重建；只有失效/冷缓存才继续。
+        if _hidden_projection_is_fresh():
+            return
         for attempt in range(1, _HIDDEN_REFRESH_RETRIES + 1):
             try:
                 begin = time.monotonic()
@@ -258,10 +274,12 @@ def invalidate_hidden_video_cache() -> None:
 
 
 async def _hidden_video_filter(db: AsyncSession) -> bool:
-    """返回是否需要应用隐藏过滤；请求路径不再同步重建 hidden_videos。
+    """返回是否需要隐藏过滤；交互请求绝不同步重建 hidden_videos。
 
-    进程内首次使用（冷启动、或后台预热失败）时同步建一次，避免集合为空
-    放行已禁用内容；之后一律后台刷新，请求只承担两次轻量查询。
+    冷缓存或后台预热失败时，继续使用数据库里上一次成功提交的持久化投影，
+    并调度后台重建。这是明确的安全降级：过滤不会因进程冷缓存而关闭，但本次
+    配置变更尚未投影的内容可能短暂可见；后续请求会在退避结束后继续调度，
+    最终由成功的后台任务恢复一致性。
     """
     global _hidden_cache
 
@@ -287,14 +305,11 @@ async def _hidden_video_filter(db: AsyncSession) -> bool:
 
     now = time.monotonic()
     if _hidden_cache is None:
-        if _hidden_refresh_task is not None and not _hidden_refresh_task.done():
-            # 后台正在建：先按现有集合过滤，不阻塞请求。
-            return True
-        if now < _hidden_backoff_until:
-            # 上次重建失败过，退避期内不重试，避免每个请求都卡一组重试。
-            return True
-        await refresh_hidden_videos()
-    elif _hidden_stale or (now - _hidden_cache[0]) >= _HIDDEN_REFRESH_INTERVAL:
+        # 单飞调度会处理“已在后台重建”和“失败退避中”两种情况；这里只返回
+        # 持久化投影，不把全表扫描、重试或锁等待转移到交互请求。
+        _schedule_hidden_refresh(0.0)
+        return True
+    if _hidden_stale or (now - _hidden_cache[0]) >= _HIDDEN_REFRESH_INTERVAL:
         _schedule_hidden_refresh()
 
     return True
@@ -375,6 +390,7 @@ async def _query_aggregated_cache(
     try:
         category_filter = await _load_category_filter_maps(db)
         hidden = await _hidden_video_filter(db)
+        hidden_inline = hidden and not _hidden_projection_is_fresh()
     except Exception:
         return None
     return await query_aggregated_cache(
@@ -389,7 +405,22 @@ async def _query_aggregated_cache(
         substring=substring,
         category_filter=category_filter,
         hidden=hidden,
+        hidden_inline=hidden_inline,
     )
+
+
+def fast_json(model: BaseModel) -> Response:
+    """兼容 re-export：实现见 app.api.json_response。"""
+    from app.api.json_response import fast_json as _fast_json
+
+    return _fast_json(model)
+
+
+def fast_json_dict(payload) -> Response:
+    """兼容 re-export：实现见 app.api.json_response。"""
+    from app.api.json_response import fast_json_dict as _fast_json_dict
+
+    return _fast_json_dict(payload)
 
 
 # ------------------------------------------------------------------

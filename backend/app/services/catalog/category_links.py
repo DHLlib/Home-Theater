@@ -7,17 +7,17 @@
 """
 from __future__ import annotations
 
+import json
+
 from sqlalchemy import delete, exists, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import (
-    AggregatedVideoV3,
     Site,
     SiteCategoryLink,
     SiteRemoteCategory,
     SystemCategory,
-    VideoCategory,
     _utcnow,
 )
 from app.services.catalog.video_category_projection import (
@@ -30,87 +30,104 @@ async def backfill_video_categories(db: AsyncSession) -> int:
     return await rebuild_all(db)
 
 
-async def category_counts(db: AsyncSession) -> list[dict]:
-    """系统分类 + 视频数 + 已挂载远程分类数（用于左树）。"""
-    video_count = (
-        select(func.count())
-        .select_from(VideoCategory)
-        .where(VideoCategory.category_id == SystemCategory.id)
-        .correlate(SystemCategory)
-        .scalar_subquery()
+_CATEGORY_OVERVIEW_SQL = text(
+    """
+    WITH video_counts AS (
+        SELECT category_id, count(*) AS videos
+        FROM video_categories
+        GROUP BY category_id
+    ),
+    remote_counts AS (
+        SELECT system_category_id, count(*) AS remotes
+        FROM site_category_links
+        GROUP BY system_category_id
+    ),
+    latest_seen AS (
+        SELECT site_id, max(last_seen_at) AS seen_at
+        FROM site_remote_categories
+        GROUP BY site_id
+    ),
+    category_rows AS (
+        SELECT c.id,
+               c.parent_id,
+               c.name,
+               c.sort,
+               c.enabled,
+               COALESCE(vc.videos, 0) AS videos,
+               COALESCE(rc.remotes, 0) AS remotes
+        FROM system_categories c
+        LEFT JOIN video_counts vc ON vc.category_id = c.id
+        LEFT JOIN remote_counts rc ON rc.system_category_id = c.id
     )
-    remote_count = (
-        select(func.count())
-        .select_from(SiteCategoryLink)
-        .where(SiteCategoryLink.system_category_id == SystemCategory.id)
-        .correlate(SystemCategory)
-        .scalar_subquery()
-    )
-    rows = (
-        await db.execute(
-            select(SystemCategory, video_count.label("videos"), remote_count.label("remotes"))
-            .order_by(SystemCategory.sort, SystemCategory.id)
-        )
-    ).all()
-    return [
+    SELECT COALESCE(
+               json_agg(cr ORDER BY cr.sort, cr.id),
+               '[]'::json
+           ) AS categories,
+           (SELECT count(*)
+            FROM site_remote_categories rc
+            JOIN latest_seen ls
+              ON ls.site_id = rc.site_id
+             AND ls.seen_at = rc.last_seen_at
+            LEFT JOIN site_category_links l
+              ON l.site_id = rc.site_id
+             AND l.remote_id = rc.remote_id
+            WHERE l.id IS NULL
+           ) AS unmapped_remotes,
+           (SELECT count(*) FROM aggregated_videos)
+             - (SELECT COALESCE(SUM(videos), 0) FROM video_counts)
+             AS uncategorized_videos,
+           (SELECT COALESCE(SUM(remotes), 0) FROM remote_counts)
+             AS linked_remotes,
+           (SELECT count(*) FROM sites) AS sites
+    FROM category_rows cr
+    """
+)
+
+
+def _overview_summary(row) -> dict:
+    return {
+        "unmapped_remotes": int(row["unmapped_remotes"] or 0),
+        "uncategorized_videos": int(row["uncategorized_videos"] or 0),
+        "linked_remotes": int(row["linked_remotes"] or 0),
+        "sites": int(row["sites"] or 0),
+    }
+
+
+async def category_overview_data(db: AsyncSession) -> tuple[list[dict], dict]:
+    """一次查询返回分类计数和 summary；不做跨请求缓存或会话状态传递。"""
+    row = (
+        await db.execute(_CATEGORY_OVERVIEW_SQL)
+    ).mappings().one()
+    raw_categories = row["categories"]
+    if isinstance(raw_categories, str):
+        raw_categories = json.loads(raw_categories)
+    categories = [
         {
-            "id": row[0].id,
-            "parent_id": row[0].parent_id,
-            "name": row[0].name,
-            "sort": row[0].sort,
-            "enabled": row[0].enabled,
-            "videos": int(row[1] or 0),
-            "remotes": int(row[2] or 0),
+            "id": int(item["id"]),
+            "parent_id": (
+                int(item["parent_id"]) if item["parent_id"] is not None else None
+            ),
+            "name": item["name"],
+            "sort": int(item["sort"]),
+            "enabled": bool(item["enabled"]),
+            "videos": int(item["videos"] or 0),
+            "remotes": int(item["remotes"] or 0),
         }
-        for row in rows
+        for item in (raw_categories or [])
     ]
+    return categories, _overview_summary(row)
+
+
+async def category_counts(db: AsyncSession) -> list[dict]:
+    """独立读取分类计数；概览 API 应使用 category_overview_data 合并查询。"""
+    categories, _summary = await category_overview_data(db)
+    return categories
 
 
 async def category_summary(db: AsyncSession) -> dict:
-    latest_seen = (
-        select(
-            SiteRemoteCategory.site_id.label("site_id"),
-            func.max(SiteRemoteCategory.last_seen_at).label("seen_at"),
-        )
-        .group_by(SiteRemoteCategory.site_id)
-        .subquery()
-    )
-    unmapped = (
-        await db.execute(
-            select(func.count())
-            .select_from(SiteRemoteCategory)
-            .join(
-                latest_seen,
-                (latest_seen.c.site_id == SiteRemoteCategory.site_id)
-                & (latest_seen.c.seen_at == SiteRemoteCategory.last_seen_at),
-            )
-            .outerjoin(
-                SiteCategoryLink,
-                (SiteCategoryLink.site_id == SiteRemoteCategory.site_id)
-                & (SiteCategoryLink.remote_id == SiteRemoteCategory.remote_id),
-            )
-            .where(SiteCategoryLink.id.is_(None))
-        )
-    ).scalar_one()
-    uncategorized = (
-        await db.execute(
-            select(func.count()).select_from(AggregatedVideoV3)
-        )
-    ).scalar_one() - (
-        await db.execute(select(func.count()).select_from(VideoCategory))
-    ).scalar_one()
-    linked = (
-        await db.execute(select(func.count()).select_from(SiteCategoryLink))
-    ).scalar_one()
-    sites = (
-        await db.execute(select(func.count()).select_from(Site))
-    ).scalar_one()
-    return {
-        "unmapped_remotes": int(unmapped or 0),
-        "uncategorized_videos": int(uncategorized or 0),
-        "linked_remotes": int(linked or 0),
-        "sites": int(sites or 0),
-    }
+    """独立读取汇总；概览 API 应使用 category_overview_data 合并查询。"""
+    _categories, summary = await category_overview_data(db)
+    return summary
 
 
 async def _sample_titles(

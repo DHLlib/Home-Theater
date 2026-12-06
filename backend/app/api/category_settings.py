@@ -16,9 +16,9 @@ from app.services.catalog.category_link_queue import (
     job_payload,
     queue_counts,
 )
+from app.api.json_response import fast_json_dict
 from app.services.catalog.category_links import (
-    category_counts,
-    category_summary,
+    category_overview_data,
     list_remote_categories,
     refresh_site_remote_categories,
 )
@@ -63,16 +63,18 @@ def _build_tree(rows: list[dict]) -> list[dict]:
 
 @router.get("/overview")
 async def category_overview(db: AsyncSession = Depends(get_db)):
-    rows = await category_counts(db)
+    rows, summary = await category_overview_data(db)
     return {
         "categories": _build_tree(rows),
-        "summary": await category_summary(db),
+        "summary": summary,
     }
 
 
 @router.get("/remotes")
 async def category_remotes(db: AsyncSession = Depends(get_db)):
-    return {"items": await list_remote_categories(db)}
+    # 远程分类响应约 370KB；直接 json.dumps 跳过通用编码器（实测该响应
+    # 的 jsonable_encoder 占请求 CPU 的大头）。
+    return fast_json_dict({"items": await list_remote_categories(db)})
 
 
 @router.post("/links", status_code=202)

@@ -7,6 +7,7 @@
 HTTP_TIMEOUT_DEFAULT = 8.0
 HTTP_TIMEOUT_DOWNLOAD = 30.0
 HTTP_TIMEOUT_RESOLVE = 15.0
+DETAIL_EPISODE_RESOLVE_CONCURRENCY = 4  # 单次详情内分享页解析并发上限；客户端池再限制全局网络扇出
 HTTP_TIMEOUT_FFMPEG = 300.0
 
 # ------------------------------------------------------------------
@@ -32,6 +33,7 @@ DOWNLOAD_DB_COMMIT_INTERVAL = 5
 DOWNLOAD_PAUSE_CHECK_INTERVAL = 1
 DOWNLOAD_BATCH_COMMIT_CHUNKS = 100
 DOWNLOAD_BATCH_COMMIT_SEGMENTS = 10
+DOWNLOAD_BATCH_MAX_EPISODES = 500
 
 # ------------------------------------------------------------------
 # 刮削器

@@ -14,7 +14,7 @@ from sqlalchemy import (
     select,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import aliased, selectinload
 
 from app.constants import AGGREGATION_RAW_LIMIT_MULTIPLIER
 from app.models import (
@@ -38,6 +38,39 @@ from app.services.catalog.aggregator import (
 
 # 伪分类名：视频级分类为空（没有任何来源命中别名）时使用
 UNCATEGORIZED_CATEGORY = "未分类"
+
+
+# ------------------------------------------------------------------
+# 隐藏判定的事实条件
+#
+# 后台投影 hidden_videos 就绪时读表；投影不新鲜（冷启动、重建失败或刚
+# 变更配置）时用下面这组条件按事实内联过滤，绝不 fail-open。内联条件只
+# 作用于当前扫描窗口（分页上限 5×per_page），不会全表展开。
+# ------------------------------------------------------------------
+
+def hidden_keep_clauses(video_id_column):
+    """返回「视频未被禁用站点/禁用分类隐藏」的 SQLAlchemy 条件。"""
+    enabled_sites = select(Site.id).where(Site.enabled.is_(True))
+    has_enabled_source = exists(
+        select(AggregatedSource.id).where(
+            AggregatedSource.aggregated_video_id == video_id_column,
+            AggregatedSource.site_id.in_(enabled_sites),
+        )
+    )
+    parent = aliased(SystemCategory)
+    in_disabled_category = exists(
+        select(VideoCategory.video_id)
+        .join(SystemCategory, SystemCategory.id == VideoCategory.category_id)
+        .outerjoin(parent, parent.id == SystemCategory.parent_id)
+        .where(
+            VideoCategory.video_id == video_id_column,
+            or_(
+                SystemCategory.enabled.is_(False),
+                parent.enabled.is_(False),
+            ),
+        )
+    )
+    return has_enabled_source, ~in_disabled_category
 
 # ------------------------------------------------------------------
 # 字段过滤 + 分页常量（AC-023）
@@ -434,6 +467,7 @@ async def query_aggregated_cache(
     *,
     category_filter: tuple[dict, dict, dict] | None = None,
     hidden: bool = False,
+    hidden_inline: bool = False,
 ) -> AggregatedListResponse | None:
     """从中间表 aggregated_videos / aggregated_sources 读取预聚合缓存。
 
@@ -460,8 +494,12 @@ async def query_aggregated_cache(
             )
         )
 
-        # 禁用站点即隐藏：排除只由禁用站点提供的视频
-        if hidden:
+        # 禁用站点/分类隐藏：投影新鲜时读表；否则按事实内联过滤（fail-closed）。
+        if hidden_inline:
+            base_query = base_query.where(
+                *hidden_keep_clauses(AggregatedVideoV3.id)
+            )
+        elif hidden:
             base_query = base_query.where(
                 ~exists(
                     select(HiddenVideo.video_id).where(
@@ -534,83 +572,96 @@ async def query_aggregated_cache(
             return None
 
         page = pg or 1
-        # 扫描窗口放大 5 倍：Python 侧还要按来源类名/禁用分类二次过滤，多取一些
-        # 行避免单页输出不足 per_page。offset 按「输出条数」步进：按窗口步进会让
-        # 相邻页之间整段跳空（第 2 页从第 121 行开始，中间 96 条永远翻不到）。
-        # 注意：任何「丢弃整条视频」的过滤都会让相邻页重叠，所以孤儿聚合行
-        # （aggregated_sources 为空）必须在 SQL 层就排除掉，见上面的 base_query。
-        scan_window = per_page * 5
+        # 继承既有分页语义：offset 按「输出条数」步进。
         offset = (page - 1) * per_page
+        max_window = per_page * 5
 
-        if sort == "year":
-            # 必须写成 `year DESC NULLS LAST`，不能写 `(year IS NULL) ASC, year DESC`：
-            # 后者是个表达式，用不上 (year DESC NULLS LAST, id DESC) 索引，18 万行
-            # 要整表排序（实测 136ms）；改写后走 index-only scan，0.5ms。
-            order_by = [
-                AggregatedVideoV3.year.desc().nullslast(),
-                desc(AggregatedVideoV3.id),
-            ]
-        elif category and category != UNCATEGORIZED_CATEGORY:
-            # 与分类投影索引保持一致；否则 PostgreSQL 会用主表 updated 索引
-            # 扫描并逐行探测投影，分类页会慢一个数量级。
-            order_by = [
-                VideoCategory.latest_updated_at.desc().nullslast(),
-                desc(AggregatedVideoV3.id),
-            ]
-        else:
-            order_by = [desc(AggregatedVideoV3.latest_updated_at), desc(AggregatedVideoV3.id)]
+        # 窗口自适应：常见路径没有会被丢弃的行（站点映射已退役、孤儿行已在
+        # SQL 排除），先只取 per_page 条，避免为 5 倍行数加载 ORM 来源对象
+        # （实测 8 并发下每请求约 50ms 的纯 Python 开销）。若确实因二次过滤
+        # 欠填，再逐步放大到原来的 5 倍窗口。
+        scan_window = per_page
+        while True:
+            if sort == "year":
+                # 必须写成 `year DESC NULLS LAST`，不能写 `(year IS NULL) ASC, year DESC`：
+                # 后者是个表达式，用不上 (year DESC NULLS LAST, id DESC) 索引，18 万行
+                # 要整表排序（实测 136ms）；改写后走 index-only scan，0.5ms。
+                order_by = [
+                    AggregatedVideoV3.year.desc().nullslast(),
+                    desc(AggregatedVideoV3.id),
+                ]
+            elif category and category != UNCATEGORIZED_CATEGORY:
+                # 与分类投影索引保持一致；否则 PostgreSQL 会用主表 updated 索引
+                # 扫描并逐行探测投影，分类页会慢一个数量级。
+                order_by = [
+                    VideoCategory.latest_updated_at.desc().nullslast(),
+                    desc(AggregatedVideoV3.id),
+                ]
+            else:
+                order_by = [
+                    desc(AggregatedVideoV3.latest_updated_at),
+                    desc(AggregatedVideoV3.id),
+                ]
 
-        result = await db.execute(
-            base_query.order_by(*order_by)
-            .limit(scan_window)
-            .offset(offset)
-            .options(selectinload(AggregatedVideoV3.sources_rel))
-        )
-        rows = result.scalars().all()
-
-        # 构建分类过滤集合（已退役：视频级分类直接过滤，来源全部保留）
-        items = []
-        for r in rows:
-            sources = [
-                SourceRef(
-                    site_id=s.site_id,
-                    site_name=s.site_name,
-                    original_id=s.original_id,
-                    type=s.type_name,
-                    type_id=s.type_id,
-                    category=None,
-                    remarks=s.remarks,
-                    updated_at=s.updated_at,
-                )
-                for s in r.sources_rel
-            ]
-
-            # AC-031: 分类禁用过滤——所有 source 都被禁用时整体过滤
-            if not video_has_enabled_source(
-                sources, system_by_name, system_by_id, site_mappings
-            ):
-                continue
-
-            # site_id 已在 SQL 层过滤，这里做双重保险
-            if site_id is not None:
-                sources = filter_sources_by_site_id(sources, site_id)
-
-            # 过滤后无来源则跳过
-            if not sources:
-                continue
-
-            items.append(
-                AggregatedVideo(
-                    id=r.id,
-                    title=r.title,
-                    year=r.year,
-                    poster_url=r.poster_url,
-                    sources=sources,
-                    source_count=len(sources),
-                )
+            result = await db.execute(
+                base_query.order_by(*order_by)
+                .limit(scan_window)
+                .offset(offset)
+                .options(selectinload(AggregatedVideoV3.sources_rel))
             )
-            if len(items) >= per_page:
+            rows = result.scalars().all()
+
+            # 构建分类过滤集合（已退役：视频级分类直接过滤，来源全部保留）
+            items = []
+            for r in rows:
+                sources = [
+                    SourceRef(
+                        site_id=s.site_id,
+                        site_name=s.site_name,
+                        original_id=s.original_id,
+                        type=s.type_name,
+                        type_id=s.type_id,
+                        category=None,
+                        remarks=s.remarks,
+                        updated_at=s.updated_at,
+                    )
+                    for s in r.sources_rel
+                ]
+
+                # AC-031: 分类禁用过滤——所有 source 都被禁用时整体过滤
+                if not video_has_enabled_source(
+                    sources, system_by_name, system_by_id, site_mappings
+                ):
+                    continue
+
+                # site_id 已在 SQL 层过滤，这里做双重保险
+                if site_id is not None:
+                    sources = filter_sources_by_site_id(sources, site_id)
+
+                # 过滤后无来源则跳过
+                if not sources:
+                    continue
+
+                items.append(
+                    AggregatedVideo(
+                        id=r.id,
+                        title=r.title,
+                        year=r.year,
+                        poster_url=r.poster_url,
+                        sources=sources,
+                        source_count=len(sources),
+                    )
+                )
+                if len(items) >= per_page:
+                    break
+
+            if (
+                len(items) >= per_page
+                or len(rows) < scan_window
+                or scan_window >= max_window
+            ):
                 break
+            scan_window = min(scan_window * 2, max_window)
 
         response = AggregatedListResponse(items=items, failed_sources=[])
         await enrich_poster_urls(db, response.items)
