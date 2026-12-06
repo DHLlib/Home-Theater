@@ -74,17 +74,28 @@ export default function Player() {
 
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [episodesOwner, setEpisodesOwner] = useState("");
+  const [episodesStatus, setEpisodesStatus] = useState<
+    "loading" | "ready" | "error"
+  >("loading");
+  const [episodesError, setEpisodesError] = useState<string | null>(null);
+  const episodeLoadEpochRef = useRef(0);
   const [currentIndex, setCurrentIndex] = useState(initialEp);
   const [progressRestored, setProgressRestored] = useState(false);
   const isMobile = useIsMobile();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const { data: playSourceData } = usePlaySources(title, year);
+  const {
+    data: playSourceData,
+    isError: sourcesError,
+    refetch: refetchSources,
+  } = usePlaySources(title, year);
   const { data: playbackFeatures } = usePlaybackFeatures();
   const featureUpdate = useUpdatePlaybackFeatures();
   const sources = useMemo(
     () => playSourceData?.sources ?? [],
     [playSourceData]
   );
+  // 来源列表失败时也保留换源入口，用户才能进面板重试。
+  const showSourceSwitch = sources.length >= 1 || sourcesError;
   const [sourcePanelOpen, setSourcePanelOpen] = useState(false);
   const [actualMedia, setActualMedia] = useState<PlaybackMediaInfo | null>(null);
   const [enhanceAvailable, setEnhanceAvailable] = useState(false);
@@ -105,6 +116,11 @@ export default function Player() {
   const containerRef = useRef<HTMLDivElement>(null);
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const passedConsumedRef = useRef(false);
+  // URL 同步（setSearchParams 回写 ep）会丢掉 location.state；按来源缓存一次
+  // 传入的 episodes，避免同来源重复请求，换源时 key 不匹配自然失效。
+  const passedEpisodesRef = useRef<{ key: string; episodes: Episode[] } | null>(
+    null
+  );
   const userPickedRef = useRef(false);
 
   // 手势触摸记录
@@ -145,50 +161,107 @@ export default function Player() {
     };
   }, [resetControlsTimer]);
 
+  // 集数加载：缓存先渲染，网络结果覆盖；失败/空结果都进入明确状态，
+  // 不再把 catch 静默掉导致界面永久停在「加载中」。
+  const loadEpisodes = useCallback(() => {
+    const epoch = episodeLoadEpochRef.current + 1;
+    episodeLoadEpochRef.current = epoch;
+    const isCurrent = () => episodeLoadEpochRef.current === epoch;
+
+    setEpisodes([]);
+    setEpisodesOwner("");
+    setEpisodesStatus("loading");
+    setEpisodesError(null);
+
+    let cacheLoaded = false;
+    getCachedEpisodes<Episode[]>(site_id, original_id)
+      .then((cached) => {
+        if (!isCurrent() || !cached || cached.length === 0) return;
+        cacheLoaded = true;
+        setEpisodes(cached);
+        setEpisodesOwner(sourceRequestKey);
+        setEpisodesStatus("ready");
+      })
+      .catch(() => {
+        // 缓存读取失败不阻断网络请求
+      });
+
+    getEpisodes(site_id, original_id)
+      .then((eps) => {
+        if (!isCurrent()) return;
+        setEpisodes(eps);
+        setEpisodesOwner(sourceRequestKey);
+        setEpisodesStatus("ready");
+        setCachedEpisodes(site_id, original_id, eps);
+      })
+      .catch((err: unknown) => {
+        if (!isCurrent()) return;
+        if (cacheLoaded) {
+          // 已有缓存可播：保留缓存，不把一次刷新失败暴露成播放失败
+          setEpisodesStatus("ready");
+          return;
+        }
+        setEpisodesStatus("error");
+        setEpisodesError(err instanceof Error ? err.message : "加载集数失败");
+      });
+  }, [site_id, original_id, sourceRequestKey]);
+
+  const retryEpisodes = useCallback(() => {
+    if (!site_id || !original_id) return;
+    loadEpisodes();
+  }, [loadEpisodes, site_id, original_id]);
+
   useEffect(() => {
     if (!site_id || !original_id) return;
-    let cancelled = false;
 
     // 优先使用 Detail 页传递过来的 episodes（避免重复请求）
     // 用 ref 保证只消费一次，换源后不再复用旧源的 passedEpisodes
     if (passedEpisodes && passedEpisodes.length > 0 && !passedConsumedRef.current) {
       passedConsumedRef.current = true;
+      passedEpisodesRef.current = {
+        key: sourceRequestKey,
+        episodes: passedEpisodes,
+      };
       setEpisodes(passedEpisodes);
       setEpisodesOwner(sourceRequestKey);
       setCachedEpisodes(site_id, original_id, passedEpisodes);
+      setEpisodesStatus("ready");
+      setEpisodesError(null);
       return;
     }
 
-    setEpisodes([]);
-    setEpisodesOwner("");
+    const passed = passedEpisodesRef.current;
+    if (passed && passed.key === sourceRequestKey) {
+      // location.state 被 URL 同步清掉后，同一来源继续使用传入的集数
+      setEpisodes(passed.episodes);
+      setEpisodesOwner(sourceRequestKey);
+      setEpisodesStatus("ready");
+      setEpisodesError(null);
+      return;
+    }
+    if (passed) {
+      // 已经切到其他来源，不再复用旧来源的传入集数
+      passedEpisodesRef.current = null;
+    }
 
-    // 先读缓存立即渲染
-    getCachedEpisodes<Episode[]>(site_id, original_id).then((cached) => {
-      if (cached && !cancelled) {
-        setEpisodes(cached);
-        setEpisodesOwner(sourceRequestKey);
-      }
-    });
-
-    // 再调 API 刷新并写入缓存
-    getEpisodes(site_id, original_id)
-      .then((eps) => {
-        if (cancelled) return;
-        setEpisodes(eps);
-        setEpisodesOwner(sourceRequestKey);
-        setCachedEpisodes(site_id, original_id, eps);
-      })
-      .catch(() => {
-        // API 失败时保持已有缓存/传入数据，不阻断播放
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [site_id, original_id, passedEpisodes]);
+    loadEpisodes();
+  }, [site_id, original_id, sourceRequestKey, passedEpisodes, loadEpisodes]);
 
   const current =
     episodesOwner === sourceRequestKey ? episodes[currentIndex] : undefined;
   const hasCurrent = Boolean(current);
+  // 集数加载失败或来源没有播放地址时，不再永久停留在「加载中」：
+  // 显式展示状态并提供重试入口。
+  const episodesEmpty = episodesStatus === "ready" && episodes.length === 0;
+  const episodesFailed = episodesStatus === "error";
+  const needEpisodeRetry = episodesFailed || episodesEmpty;
+  const episodesLabel = current
+    ? `${current.ep_name} (${current.suffix})`
+    : episodesFailed
+      ? "集数加载失败"
+      : episodesEmpty
+        ? "该来源没有播放地址"
+        : "加载中...";
   const playbackKey =
     site_id && original_id
       ? `${site_id}:${original_id}:${currentIndex}`
@@ -406,6 +479,124 @@ export default function Player() {
   const groupedEpisodes = useMemo(() => {
     return groupEpisodes(episodes);
   }, [episodes]);
+
+  // 选集面板没有可渲染集数时展示明确状态，而不是留白或永久转圈
+  const renderEpisodeState = () => {
+    const isError = episodesStatus === "error";
+    const isEmpty = episodesStatus === "ready" && episodes.length === 0;
+    if (!isError && !isEmpty) {
+      return (
+        <div style={{ color: "var(--text-secondary)", fontSize: 13, padding: "8px 0" }}>
+          正在加载集数…
+        </div>
+      );
+    }
+    return (
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "flex-start",
+          gap: 8,
+          color: "var(--text-secondary)",
+          fontSize: 13,
+          padding: "8px 0",
+        }}
+      >
+        <span>{isError ? "集数加载失败" : "该来源没有播放地址"}</span>
+        <button
+          className="btn"
+          onClick={retryEpisodes}
+          title={episodesError ?? undefined}
+          style={{ padding: "4px 10px", minHeight: 32, fontSize: 12 }}
+        >
+          重试
+        </button>
+      </div>
+    );
+  };
+
+  // 来源面板：失败与空列表都给出明确文案，失败时提供重试
+  const renderSourceList = (compact: boolean) => {
+    const stateStyle = {
+      display: "flex",
+      flexDirection: "column" as const,
+      alignItems: "flex-start",
+      gap: 8,
+      color: "var(--text-secondary)",
+      fontSize: 13,
+      padding: "8px 0",
+    };
+    if (sourcesError && sources.length === 0) {
+      return (
+        <div style={stateStyle}>
+          <span>来源列表加载失败</span>
+          <button
+            className="btn"
+            onClick={() => void refetchSources()}
+            style={{
+              padding: "4px 10px",
+              minHeight: compact ? 32 : 44,
+              fontSize: 12,
+            }}
+          >
+            重试
+          </button>
+        </div>
+      );
+    }
+    if (sources.length === 0) {
+      return <div style={stateStyle}>暂无可用来源</div>;
+    }
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {sources.map((src) => {
+          const isCurrent =
+            src.site_id === site_id && src.original_id === original_id;
+          return (
+            <button
+              key={`${src.site_id}-${src.original_id}`}
+              className="btn"
+              style={{
+                justifyContent: "flex-start",
+                borderColor: isCurrent ? "var(--primary)" : undefined,
+                fontSize: 13,
+                padding: compact ? "6px 10px" : "10px 12px",
+                minHeight: compact ? 36 : 48,
+              }}
+              onClick={() => handleSwitchSource(src)}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "flex-start",
+                  gap: 2,
+                }}
+              >
+                <span className="row" style={{ gap: 8 }}>
+                  <span>{src.site_name}</span>
+                  {src.recommended && <SourceBadges source={src} />}
+                </span>
+                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {src.episode_count}集 · {src.suffix}
+                  {src.media?.description ? ` · ${src.media.description}` : ""}
+                </span>
+                {src.recommendation_reason && (
+                  <span
+                    className="source-quality tnum"
+                    style={{ fontSize: 11 }}
+                  >
+                    {src.recommendation_reason}
+                  </span>
+                )}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    );
+  };
 
   useEffect(() => {
     if (!title || episodes.length === 0 || progressRestored) return;
@@ -884,10 +1075,27 @@ export default function Player() {
             <SkipBackIcon size={16} />
             上一集
           </button>
-          <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>
-            {current
-              ? `${current.ep_name} (${current.suffix})`
-              : "加载中..."}
+          <div
+            style={{
+              fontSize: 13,
+              color: "var(--text-secondary)",
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              flexWrap: "wrap",
+            }}
+          >
+            <span>{episodesLabel}</span>
+            {needEpisodeRetry && (
+              <button
+                className="btn"
+                onClick={retryEpisodes}
+                title={episodesError ?? undefined}
+                style={{ padding: "2px 8px", minHeight: 28, fontSize: 12 }}
+              >
+                重试
+              </button>
+            )}
             {actualMedia && actualMedia.url === current?.url
               ? ` · ${actualMedia.width}×${actualMedia.height}`
               : ""}
@@ -990,13 +1198,13 @@ export default function Player() {
               {sourcePanelOpen ? "选择来源" : "选集"}
             </h4>
             <div className="row" style={{ gap: 6 }}>
-              {!sourcePanelOpen && sources.length > 1 && (
+              {!sourcePanelOpen && showSourceSwitch && (
                 <button
                   className="btn"
                   onClick={() => setSourcePanelOpen(true)}
                   style={{ padding: "4px 8px", minHeight: 28, fontSize: 12 }}
                 >
-                  换源 ({sources.length})
+                  换源{sources.length > 0 ? ` (${sources.length})` : ""}
                 </button>
               )}
               {sourcePanelOpen && (
@@ -1020,47 +1228,9 @@ export default function Player() {
           </div>
           <div className="episode-list">
             {sourcePanelOpen ? (
-              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                {sources.map((src) => {
-                  const isCurrent =
-                    src.site_id === site_id && src.original_id === original_id;
-                  return (
-                    <button
-                      key={`${src.site_id}-${src.original_id}`}
-                      className="btn"
-                      style={{
-                        justifyContent: "flex-start",
-                        borderColor: isCurrent ? "var(--primary)" : undefined,
-                        fontSize: 13,
-                        padding: "6px 10px",
-                        minHeight: 36,
-                      }}
-                      onClick={() => handleSwitchSource(src)}
-                    >
-                      <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 2 }}>
-                        <span className="row" style={{ gap: 8 }}>
-                          <span>{src.site_name}</span>
-                          {src.recommended && (
-                            <SourceBadges source={src} />
-                          )}
-                        </span>
-                        <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                          {src.episode_count}集 · {src.suffix}
-                          {src.media?.description ? ` · ${src.media.description}` : ""}
-                        </span>
-                        {src.recommendation_reason && (
-                          <span
-                            className="source-quality tnum"
-                            style={{ fontSize: 11 }}
-                          >
-                            {src.recommendation_reason}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+              renderSourceList(true)
+            ) : groupedEpisodes.length === 0 ? (
+              renderEpisodeState()
             ) : (
               <>
                 {groupedEpisodes.length > 1 && (
@@ -1190,7 +1360,7 @@ export default function Player() {
                   {sourcePanelOpen ? "选择来源" : "选集"}
                 </h4>
                 <div className="row" style={{ gap: 6 }}>
-                  {!sourcePanelOpen && sources.length > 1 && (
+                  {!sourcePanelOpen && showSourceSwitch && (
                     <button
                       className="btn"
                       onClick={() => setSourcePanelOpen(true)}
@@ -1220,56 +1390,9 @@ export default function Player() {
               </div>
               <div className="episode-list" style={{ padding: "12px 16px" }}>
                 {sourcePanelOpen ? (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {sources.map((src) => {
-                      const isCurrent =
-                        src.site_id === site_id && src.original_id === original_id;
-                      return (
-                        <button
-                          key={`${src.site_id}-${src.original_id}`}
-                          className="btn"
-                          style={{
-                            justifyContent: "flex-start",
-                            borderColor: isCurrent ? "var(--primary)" : undefined,
-                            fontSize: 13,
-                            padding: "10px 12px",
-                            minHeight: 48,
-                          }}
-                          onClick={() => handleSwitchSource(src)}
-                        >
-                          <div
-                            style={{
-                              display: "flex",
-                              flexDirection: "column",
-                              alignItems: "flex-start",
-                              gap: 2,
-                            }}
-                          >
-                            <span className="row" style={{ gap: 8 }}>
-                              <span>{src.site_name}</span>
-                              {src.recommended && (
-                                <SourceBadges source={src} />
-                              )}
-                            </span>
-                            <span
-                              style={{ fontSize: 11, color: "var(--text-muted)" }}
-                            >
-                              {src.episode_count}集 · {src.suffix}
-                          {src.media?.description ? ` · ${src.media.description}` : ""}
-                            </span>
-                            {src.recommendation_reason && (
-                              <span
-                                className="source-quality tnum"
-                                style={{ fontSize: 11 }}
-                              >
-                                {src.recommendation_reason}
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  renderSourceList(false)
+                ) : groupedEpisodes.length === 0 ? (
+                  renderEpisodeState()
                 ) : (
                   <>
                     {groupedEpisodes.length > 1 && (

@@ -72,13 +72,22 @@ function playSourcesQueryKey(title: string, year?: number | null) {
 }
 
 export function usePlaySources(title: string, year?: number | null) {
-  return useQuery({
+  const query = useQuery({
     queryKey: playSourcesQueryKey(title, year),
     queryFn: () => getSources(title, year),
     enabled: title.length > 0,
     retry: false,
     staleTime: 15000,
   });
+  // 显式暴露错误态与重试句柄：播放页需要区分「暂无来源」与「来源列表加载失败」，
+  // 并允许用户手动重试，而不是把失败当成空列表静默处理。
+  return {
+    data: query.data,
+    isLoading: query.isLoading,
+    isError: query.isError,
+    error: query.error,
+    refetch: query.refetch,
+  };
 }
 
 export function useAutoMediaAnalysis(
