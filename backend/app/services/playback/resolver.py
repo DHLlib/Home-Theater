@@ -10,7 +10,11 @@ import httpx
 
 from app.services.shared.tls import get_ssl_context
 
-from app.constants import DEFAULT_USER_AGENT, HTTP_TIMEOUT_RESOLVE
+from app.constants import (
+    DEFAULT_USER_AGENT,
+    DETAIL_EPISODE_RESOLVE_CONCURRENCY,
+    HTTP_TIMEOUT_RESOLVE,
+)
 
 # 常见分享页嵌入真实地址的模式（按优先级尝试）
 _SHARE_URL_PATTERNS = [
@@ -26,6 +30,19 @@ _SHARE_PAGE_CACHE: dict[str, tuple[str | None, float]] = {}
 _SHARE_PAGE_CACHE_TTL_SECONDS = 3600  # 1 小时
 _SHARE_PAGE_CACHE_MAX_SIZE = 1000  # 防止极端场景下无界增长
 _SHARE_PAGE_CACHE_LOCK = asyncio.Lock()
+
+
+def create_share_resolve_client() -> httpx.AsyncClient:
+    """创建详情级共享客户端；连接池上限与解析任务上限一致。"""
+    return httpx.AsyncClient(
+        timeout=HTTP_TIMEOUT_RESOLVE,
+        follow_redirects=True,
+        verify=get_ssl_context(),
+        limits=httpx.Limits(
+            max_connections=DETAIL_EPISODE_RESOLVE_CONCURRENCY,
+            max_keepalive_connections=DETAIL_EPISODE_RESOLVE_CONCURRENCY,
+        ),
+    )
 
 
 def _evict_expired_share_cache(now: float) -> None:
@@ -103,11 +120,7 @@ async def resolve_share_page(
         resolved = await _do_resolve_share(client, share_url, headers)
     else:
         try:
-            async with httpx.AsyncClient(
-                timeout=HTTP_TIMEOUT_RESOLVE,
-                follow_redirects=True,
-                verify=get_ssl_context(),
-            ) as c:
+            async with create_share_resolve_client() as c:
                 resolved = await _do_resolve_share(c, share_url, headers)
         except Exception:
             resolved = None

@@ -4,6 +4,8 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import (
+    and_,
+    not_,
     select,
     tuple_,
 )
@@ -29,14 +31,16 @@ from app.schemas import (
 from app.services.catalog.aggregator import (
     normalize_title,
 )
+from app.services.catalog.episode_suffixes import normalize_detail_episode_suffixes
+from app.services.catalog.video_query import hidden_keep_clauses
 from app.services.playback.parser import parse_episodes
 from app.services.sources.source_client import SourceClient
 
 from .common import (
     _evict_video_cache_overflow,
     _filter_sources_by_site_id,
+    _hidden_projection_is_fresh,
     _hidden_video_filter,
-    _normalize_episode_suffixes,
     logger,
 )
 
@@ -111,6 +115,28 @@ async def _detail_refresh_bg(
     finally:
         _DETAIL_REFRESH_INFLIGHT.discard(key)
 
+
+async def _normalize_pending_episode_suffixes(
+    pending: list[dict], *, title: str, timeout: float = 6
+) -> None:
+    """仅在整组解析成功时替换 episodes；超时保留原始集数与地址。"""
+    if not pending:
+        return
+    try:
+        normalized = await asyncio.wait_for(
+            normalize_detail_episode_suffixes(pending), timeout=timeout
+        )
+    except asyncio.TimeoutError:
+        logger.warning(
+            "detail_normalize_timeout title=%s sources=%d",
+            title,
+            len(pending),
+        )
+        return
+    for data, episodes in zip(pending, normalized):
+        data["episodes"] = episodes
+
+
 @router.post("/detail")
 async def video_detail(
     req: DetailRequest,
@@ -121,14 +147,22 @@ async def video_detail(
 
     # 禁用分类/站点的视频不能通过详情 URL 绕过列表隐藏。
     if req.title and await _hidden_video_filter(db):
-        hidden_query = (
-            select(AggregatedVideoV3.id)
-            .join(
-                HiddenVideo,
-                HiddenVideo.video_id == AggregatedVideoV3.id,
+        title_condition = AggregatedVideoV3.norm_title == normalize_title(req.title)
+        if _hidden_projection_is_fresh():
+            hidden_query = (
+                select(AggregatedVideoV3.id)
+                .join(
+                    HiddenVideo,
+                    HiddenVideo.video_id == AggregatedVideoV3.id,
+                )
+                .where(title_condition)
             )
-            .where(AggregatedVideoV3.norm_title == normalize_title(req.title))
-        )
+        else:
+            # 投影尚未就绪：按事实判断隐藏，避免通过详情 URL 访问禁用内容。
+            hidden_query = select(AggregatedVideoV3.id).where(
+                title_condition,
+                not_(and_(*hidden_keep_clauses(AggregatedVideoV3.id))),
+            )
         if req.year is not None:
             hidden_query = hidden_query.where(AggregatedVideoV3.year == req.year)
         if await db.scalar(hidden_query.limit(1)) is not None:
@@ -323,25 +357,9 @@ async def video_detail(
         if cache_entry:
             cache_entries.append(cache_entry)
 
-    # 分享页解析（feifan/360zy → 真实 m3u8）要发网络请求：多个来源并发处理，
-    # 并设总预算，超时就先返回未解析的地址，避免详情弹窗超过前端 30 秒超时。
+    # 多来源共用一个受限连接池；6 秒总预算超时时保留原始 episodes。
     pending = [d for d in sources if d.get("episodes")]
-    if pending:
-        try:
-            normalized = await asyncio.wait_for(
-                asyncio.gather(
-                    *[_normalize_episode_suffixes(d["episodes"]) for d in pending]
-                ),
-                timeout=6,
-            )
-            for data, episodes in zip(pending, normalized):
-                data["episodes"] = episodes
-        except asyncio.TimeoutError:
-            logger.warning(
-                "detail_normalize_timeout title=%s sources=%d",
-                req.title,
-                len(pending),
-            )
+    await _normalize_pending_episode_suffixes(pending, title=req.title)
 
     # 统一写入缓存（upsert）
     for entry in cache_entries:
