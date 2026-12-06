@@ -93,15 +93,18 @@ async def process_next_job(db: AsyncSession) -> bool:
     await db.commit()
 
     try:
+        requested = [
+            (int(item["site_id"]), str(item["remote_id"])) for item in job.items
+        ]
         if action == "attach":
-            touched = await attach_links(db, job.items)
+            await attach_links(db, job.items)
         elif action == "detach":
-            touched = await detach_links(db, job.items)
+            await detach_links(db, job.items)
         else:
             raise ValueError(f"未知的分类任务类型：{action}")
-        await db.commit()
-        affected = await attach_affected_videos(db, touched) if touched else 0
-        await db.commit()
+        # 关系、投影与任务终态必须同一事务提交；崩溃重放不会出现只删关系、
+        # 因第二次 DELETE rowcount=0 而跳过重算的情况。
+        affected = await attach_affected_videos(db, requested) if requested else 0
 
         job.state = "done"
         job.affected_videos = int(affected or 0)

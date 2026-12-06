@@ -17,10 +17,8 @@ from app.services.catalog.category_link_queue import (
     queue_counts,
 )
 from app.services.catalog.category_links import (
-    attach_affected_videos,
     category_counts,
     category_summary,
-    detach_links,
     list_remote_categories,
     refresh_site_remote_categories,
 )
@@ -61,12 +59,6 @@ def _build_tree(rows: list[dict]) -> list[dict]:
         ]
 
     return build(None)
-
-
-def _invalidate_category_caches() -> None:
-    from app.api.videos import invalidate_category_filter_cache
-
-    invalidate_category_filter_cache()
 
 
 @router.get("/overview")
@@ -114,17 +106,22 @@ async def get_category_link_queue(db: AsyncSession = Depends(get_db)):
     return await queue_counts(db)
 
 
-@router.delete("/links")
+@router.delete("/links", status_code=202)
 async def remove_links(body: DetachBatch, db: AsyncSession = Depends(get_db)):
-    touched = await detach_links(db, [item.model_dump() for item in body.items])
-    if not touched:
-        return {"ok": True, "unlinked": 0, "affected_videos": 0}
-    await db.commit()
-    affected = await attach_affected_videos(db, touched)
-    await db.commit()
-    _invalidate_category_caches()
-    logger.info("category_links_unlinked count=%d videos=%d", len(touched), affected)
-    return {"ok": True, "unlinked": len(touched), "affected_videos": affected}
+    """解绑与挂载共用队列，HTTP 不同步等待视频投影重算。"""
+    job = await enqueue_job(
+        db,
+        action="detach",
+        items=[item.model_dump() for item in body.items],
+        label="解除挂载",
+    )
+    logger.info(
+        "category_link_job_enqueued id=%s label=%s count=%d",
+        job.id,
+        job.label,
+        len(body.items),
+    )
+    return {"ok": True, **job_payload(job)}
 
 
 @router.post("/refresh")

@@ -3,14 +3,9 @@
 一个 (site_id, remote_id) 只能挂到一个小类；一个小类可以挂多个站点、多个
 远程类名。远程分类快照只用于界面展示和爬虫范围，挂载关系本身独立存在。
 
-视频级分类仍然只保留一个值：同一聚合视频的多个来源各自按挂载关系投票，
-票数相同按小类 sort / name 决定。删除系统分类时不投票，直接把该分类名下的
-视频置空。
+视频级分类由 video_category_projection 按整数远程分类 ID 投票并写入稀疏投影。
 """
 from __future__ import annotations
-
-import re
-from collections import Counter
 
 from sqlalchemy import delete, exists, func, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -29,105 +24,6 @@ from app.services.catalog.video_category_projection import (
     rebuild_all,
     recompute_for_site_remotes,
 )
-
-_WS = re.compile(r"\s+")
-
-
-def normalize_category_name(name: str | None) -> str:
-    """只做字符级归一化，供 type_id 缺失时按类名回退匹配。"""
-    if not name:
-        return ""
-    s = _WS.sub("", str(name).strip())
-    s = s.replace("（", "(").replace("）", ")")
-    s = s.replace("—", "-").replace("–", "-")
-    return s.casefold()
-
-
-async def load_links(db: AsyncSession) -> tuple[dict[tuple[int, str], str], dict[tuple[int, str], str]]:
-    """返回 (按 remote_id, 按归一化远程名) 两套 {…: system_name}。
-
-    type_id 存在时优先用 id；个别 videolist 来源丢失 type_id，只能用类名兜底。
-    """
-    rows = (
-        await db.execute(
-            select(SiteCategoryLink.site_id, SiteCategoryLink.remote_id,
-                   SiteCategoryLink.remote_name, SystemCategory.name, SystemCategory.enabled)
-            .join(SystemCategory, SystemCategory.id == SiteCategoryLink.system_category_id)
-            .where(SystemCategory.enabled.is_(True))
-        )
-    ).all()
-    by_id: dict[tuple[int, str], str] = {}
-    by_name: dict[tuple[int, str], str] = {}
-    for site_id, remote_id, remote_name, system_name, _enabled in rows:
-        by_id[(site_id, str(remote_id))] = system_name
-        key = normalize_category_name(remote_name)
-        if key:
-            by_name[(site_id, key)] = system_name
-    return by_id, by_name
-
-
-async def load_category_decision_maps(
-    db: AsyncSession,
-) -> tuple[dict[tuple[int, str], str], dict[tuple[int, str], str], dict[str, int]]:
-    """返回 (按 id, 按名称, 小类排序)，供视频级投票使用。"""
-    by_id, by_name = await load_links(db)
-    sort_rows = await db.execute(select(SystemCategory.name, SystemCategory.sort))
-    sort_order = {name: sort for name, sort in sort_rows.all()}
-    return by_id, by_name, sort_order
-
-
-def pick_system_category(
-    sources: list[tuple[int | None, int | str | None, str | None]],
-    links_by_id: dict[tuple[int, str], str],
-    links_by_name: dict[tuple[int, str], str],
-    sort_order: dict[str, int] | None = None,
-) -> str | None:
-    """按来源投票；sources = [(site_id, type_id, type_name), ...]。"""
-    votes: Counter[str] = Counter()
-    for site_id, type_id, type_name in sources:
-        if site_id is None:
-            continue
-        system_name = None
-        if type_id is not None:
-            system_name = links_by_id.get((site_id, str(type_id)))
-        if system_name is None:
-            key = normalize_category_name(type_name)
-            if key:
-                system_name = links_by_name.get((site_id, key))
-        if system_name:
-            votes[system_name] += 1
-    if not votes:
-        return None
-    order = sort_order or {}
-    # Match the SQL projection: count DESC, sort ASC, name ASC.
-    return sorted(
-        votes.items(),
-        key=lambda kv: (-kv[1], order.get(kv[0], 10**6), kv[0]),
-    )[0][0]
-
-
-# 同一视频的多个来源都挂到不同小类时只保留一个；相关子查询也用于全量回填。
-_VOTE_SUBQUERY = """
-    SELECT sc.name
-    FROM aggregated_sources s
-    JOIN site_category_links l
-      ON l.site_id = s.site_id AND l.remote_id = s.type_id::text
-    JOIN system_categories sc ON sc.id = l.system_category_id
-    WHERE s.aggregated_video_id = v.id
-    GROUP BY sc.id, sc.name, sc.sort
-    ORDER BY count(*) DESC, sc.sort ASC, sc.name ASC
-    LIMIT 1
-"""
-
-
-async def recompute_videos_for_site_remotes(
-    db: AsyncSession,
-    site_id: int,
-    remote_ids: list[str],
-) -> int:
-    """重算受影响视频的稀疏分类投影，不再重写 aggregated_videos 宽表。"""
-    return await recompute_for_site_remotes(db, site_id, remote_ids)
-
 
 async def backfill_video_categories(db: AsyncSession) -> int:
     """全量重建后重建视频分类投影。"""
@@ -540,5 +436,5 @@ async def attach_affected_videos(db: AsyncSession, touched: list[tuple[int, str]
         by_site.setdefault(site_id, []).append(remote_id)
     total = 0
     for site_id, remote_ids in by_site.items():
-        total += await recompute_videos_for_site_remotes(db, site_id, remote_ids)
+        total += await recompute_for_site_remotes(db, site_id, remote_ids)
     return total

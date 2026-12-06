@@ -16,10 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.db import engine
-from app.services.catalog.category_links import (
-    backfill_video_categories,
-    load_category_decision_maps,
-    pick_system_category,
+from app.services.catalog.category_links import backfill_video_categories
+from app.services.catalog.video_category_projection import (
+    acquire_projection_lock,
+    recompute_video_categories,
 )
 from app.models import (
     AggregatedSource,
@@ -27,6 +27,7 @@ from app.models import (
     CleanupRecoveryTitle,
     RecommendedVideo,
     Site,
+    SiteRemoteCategory,
     SystemCategory,
     VideoCache,
     _utcnow,
@@ -126,9 +127,6 @@ def aggregate_lists(per_source: Iterable[Iterable[dict[str, Any]]]) -> list[dict
 def _aggregate_records(
     records: Iterable[Any],
     site_name_map: dict[int, str | None] | None = None,
-    links_by_id: dict[tuple[int, str], str] | None = None,
-    links_by_name: dict[tuple[int, str], str] | None = None,
-    category_sort: dict[str, int] | None = None,
 ) -> list[tuple[str, int | None, dict[str, Any], str]]:
     """把 VideoCache 记录按 (norm_title, year) 聚合去重。
 
@@ -211,16 +209,6 @@ def _aggregate_records(
     )
     results = []
     for key, item in sorted_items:
-        if links_by_id is not None:
-            item["system_category"] = pick_system_category(
-                [
-                    (s.get("site_id"), s.get("type_id"), s.get("type"))
-                    for s in item["sources"]
-                ],
-                links_by_id,
-                links_by_name or {},
-                category_sort,
-            )
         results.append((key[0], key[1], item, latest_update[key]))
     return results
 
@@ -275,13 +263,17 @@ _SOURCE_ROWS_SELECT = """WITH
             s.name,
             sr.type_name,
             sr.type_id,
+            rc.id AS remote_category_id,
             sr.remarks,
             sr.source_updated_at
         FROM source_rows sr
         JOIN aggregated_videos av
             ON av.norm_title = sr.norm_title
            AND av.year IS NOT DISTINCT FROM sr.year
-        JOIN sites s ON s.id = sr.site_id"""
+        JOIN sites s ON s.id = sr.site_id
+        LEFT JOIN site_remote_categories rc
+            ON rc.site_id = sr.site_id
+           AND rc.remote_id = sr.type_id::text"""
 
 _aggregated_refresh_lock = asyncio.Lock()
 
@@ -503,12 +495,15 @@ async def _clear_aggregated_tables(db: AsyncSession) -> None:
     await db.execute(delete(AggregatedVideoV3))
 
 
-async def _rebuild_aggregated_tables_pg(db: AsyncSession) -> bool:
+async def _rebuild_aggregated_tables_pg(
+    db: AsyncSession, *, commit: bool = True
+) -> bool:
     """PostgreSQL 优化路径：用 INSERT ... SELECT + CTE 全量重建。
 
     复用 mv_aggregated_videos 的聚合逻辑，但写入普通表。
     使用事务确保两个表同时成功或失败，避免数据不一致。
     """
+    await acquire_projection_lock(db)
     await _clear_aggregated_tables(db)
 
     now = _utcnow()
@@ -590,7 +585,7 @@ async def _rebuild_aggregated_tables_pg(db: AsyncSession) -> bool:
     # 2. 重建 aggregated_sources：通过 (norm_title, year) 回关联 video_cache
     sql_sources = text(f"""
         INSERT INTO aggregated_sources
-            (aggregated_video_id, site_id, original_id, site_name, type_name, type_id, remarks, updated_at)
+            (aggregated_video_id, site_id, original_id, site_name, type_name, type_id, remote_category_id, remarks, updated_at)
         {_SOURCE_ROWS_SELECT}
     """)
 
@@ -600,7 +595,8 @@ async def _rebuild_aggregated_tables_pg(db: AsyncSession) -> bool:
         await db.execute(sql_videos, {"cached_at": now})
         # 同事务内 sources 依赖刚插入的视频行；SET LOCAL 在提交前始终有效。
         await db.execute(sql_sources)
-        await db.commit()
+        if commit:
+            await db.commit()
         return True
     except Exception:
         await db.rollback()
@@ -643,6 +639,23 @@ async def repair_orphan_aggregate_sources(db: AsyncSession) -> dict[str, int]:
         await db.rollback()
         return {"orphan_before": 0, "orphan_after": 0, "sources_inserted": 0, "source_count_fixed": 0}
 
+    await acquire_projection_lock(db)
+    orphan_video_ids = [
+        int(row[0])
+        for row in (
+            await db.execute(
+                text(
+                    """
+                    SELECT av.id FROM aggregated_videos av
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM aggregated_sources s
+                        WHERE s.aggregated_video_id = av.id
+                    )
+                    """
+                )
+            )
+        ).all()
+    ]
     try:
         await db.execute(text("SET LOCAL enable_mergejoin = off"))
         await db.execute(text("LOCK TABLE aggregated_videos, aggregated_sources IN SHARE MODE"))
@@ -651,7 +664,7 @@ async def repair_orphan_aggregate_sources(db: AsyncSession) -> dict[str, int]:
                 f"""
                 INSERT INTO aggregated_sources
                     (aggregated_video_id, site_id, original_id, site_name,
-                     type_name, type_id, remarks, updated_at)
+                     type_name, type_id, remote_category_id, remarks, updated_at)
                 {_SOURCE_ROWS_SELECT}
                 WHERE NOT EXISTS (
                     SELECT 1 FROM aggregated_sources existing
@@ -678,6 +691,7 @@ async def repair_orphan_aggregate_sources(db: AsyncSession) -> dict[str, int]:
             )
         )
         fixed = int(count_result.rowcount or 0)
+        await recompute_video_categories(db, orphan_video_ids)
         await db.commit()
     except Exception:
         await db.rollback()
@@ -759,8 +773,20 @@ async def incrementally_update_aggregated_tables(
     logger.info("开始增量更新聚合中间表，受影响 norm_title 数量: %d", len(affected_norm_titles))
 
     try:
+        await acquire_projection_lock(db)
         site_result = await db.execute(select(Site.id, Site.name))
         site_name_map: dict[int, str | None] = {r.id: r.name for r in site_result.all()}
+        remote_rows = await db.execute(
+            select(
+                SiteRemoteCategory.id,
+                SiteRemoteCategory.site_id,
+                SiteRemoteCategory.remote_id,
+            ).where(SiteRemoteCategory.site_id.in_(site_name_map))
+        )
+        remote_id_map = {
+            (site_id, remote_id): remote_pk
+            for remote_pk, site_id, remote_id in remote_rows.all()
+        }
         now = _utcnow()
         src_table = AggregatedSource.__table__
 
@@ -781,19 +807,8 @@ async def incrementally_update_aggregated_tables(
             await db.commit()
             return True
 
-        # 3. 聚合去重（含 year=None 回填）+ 视频级分类投票
-        (
-            links_by_id,
-            links_by_name,
-            category_sort,
-        ) = await load_category_decision_maps(db)
-        sorted_items = _aggregate_records(
-            records,
-            site_name_map,
-            links_by_id,
-            links_by_name,
-            category_sort,
-        )
+        # 3. 聚合去重（含 year=None 回填）；分类投影由来源事实单独维护。
+        sorted_items = _aggregate_records(records, site_name_map)
 
         # 4. 插入 aggregated_videos，用 RETURNING 取回 id
         id_map: dict[tuple[str, int | None], int] = {}
@@ -806,9 +821,8 @@ async def incrementally_update_aggregated_tables(
                     "year": item["year"],
                     "poster_url": item["poster_url"],
                     "norm_title": norm,
-                    "latest_updated_at": lu,
+                    "latest_updated_at": lu or None,
                     "source_count": len(item["sources"]),
-                    "system_category": item.get("system_category"),
                     "cached_at": now,
                 })
 
@@ -819,10 +833,9 @@ async def incrementally_update_aggregated_tables(
                     """
                     INSERT INTO aggregated_videos
                         (title, year, poster_url, norm_title, latest_updated_at,
-                         source_count, system_category, cached_at)
+                         source_count, cached_at)
                     VALUES (:title, :year, :poster_url, :norm_title,
-                            :latest_updated_at, :source_count, :system_category,
-                            :cached_at)
+                            :latest_updated_at, :source_count, :cached_at)
                     ON CONFLICT (norm_title, (COALESCE(year, -1)))
                     DO UPDATE SET
                         title = EXCLUDED.title,
@@ -830,7 +843,6 @@ async def incrementally_update_aggregated_tables(
                         poster_url = EXCLUDED.poster_url,
                         latest_updated_at = EXCLUDED.latest_updated_at,
                         source_count = EXCLUDED.source_count,
-                        system_category = EXCLUDED.system_category,
                         cached_at = EXCLUDED.cached_at
                     """
                 ),
@@ -864,6 +876,9 @@ async def incrementally_update_aggregated_tables(
                     "site_name": s.get("site_name"),
                     "type_name": s.get("type"),
                     "type_id": s.get("type_id"),
+                    "remote_category_id": remote_id_map.get(
+                        (s.get("site_id"), str(s.get("type_id")))
+                    ),
                     "remarks": s.get("remarks"),
                     "updated_at": s.get("updated_at"),
                 })
@@ -872,6 +887,9 @@ async def incrementally_update_aggregated_tables(
                     source_rows = []
         if source_rows:
             await db.execute(src_table.insert(), source_rows)
+
+        # 新视频 ID 已确定，直接由来源事实维护唯一分类投影。
+        await recompute_video_categories(db, list(id_map.values()))
 
         from app.services.catalog.category_links import refresh_remote_source_counts
 
@@ -906,22 +924,19 @@ async def rebuild_aggregated_tables(db: AsyncSession) -> bool:
         if synced:
             logger.info("重建前同步 norm_title: %d 条", synced)
 
-        ok = await _rebuild_aggregated_tables_pg(db)
-
+        # 视频、来源、统计与分类投影在同一事务发布；失败恢复整组旧读模型。
+        ok = await _rebuild_aggregated_tables_pg(db, commit=False)
         if ok:
-            # SQL 全量重建不参与投票，重建后统一回填视频级分类
-            try:
-                from app.services.catalog.category_links import refresh_remote_source_counts
+            from app.services.catalog.category_links import refresh_remote_source_counts
 
-                await refresh_remote_source_counts(db)
-                await backfill_video_categories(db)
-                await db.commit()
-            except Exception as exc:
-                logger.warning("重建后回填视频级分类失败: %s", exc)
-            logger.info("聚合中间表重建完成")
+            await refresh_remote_source_counts(db)
+            await backfill_video_categories(db)
+            await db.commit()
+            logger.info("聚合中间表与分类投影重建完成")
         return ok
 
     except Exception as exc:
+        await db.rollback()
         logger.exception("聚合中间表重建失败: %s", exc)
         return False
 
@@ -1176,4 +1191,101 @@ async def audit_aggregation_integrity(db: AsyncSession) -> dict[str, int]:
         )
     )
     row = result.mappings().one()
-    return {key: int(value) for key, value in row.items()}
+    counts = {key: int(value) for key, value in row.items()}
+    identity_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT
+                    (SELECT count(*)
+                     FROM aggregated_sources s
+                     JOIN site_remote_categories rc
+                       ON rc.site_id = s.site_id
+                      AND rc.remote_id = s.type_id::text
+                     WHERE s.remote_category_id IS DISTINCT FROM rc.id
+                    ) AS remote_category_mismatch,
+                    (SELECT count(*)
+                     FROM site_category_links l
+                     JOIN site_remote_categories rc
+                       ON rc.site_id = l.site_id
+                      AND rc.remote_id = l.remote_id
+                     WHERE l.remote_category_id IS DISTINCT FROM rc.id
+                    ) AS link_remote_category_mismatch
+                """
+            )
+        )
+    ).mappings().one()
+    counts.update({key: int(value) for key, value in identity_rows.items()})
+    counts["video_category_diff"] = int(
+        (
+            await db.execute(
+                text(
+                    """
+                    WITH votes AS (
+                        SELECT s.aggregated_video_id AS video_id,
+                               l.system_category_id AS category_id,
+                               sc.sort AS sort,
+                               sc.name AS name,
+                               count(*) AS vote_count
+                        FROM aggregated_sources s
+                        JOIN site_category_links l
+                          ON l.remote_category_id = s.remote_category_id
+                        JOIN system_categories sc ON sc.id = l.system_category_id
+                        WHERE s.remote_category_id IS NOT NULL
+                        GROUP BY s.aggregated_video_id, l.system_category_id, sc.sort, sc.name
+                    ),
+                    picked AS (
+                        SELECT DISTINCT ON (video_id) video_id, category_id
+                        FROM votes
+                        ORDER BY video_id, vote_count DESC, sort ASC, name ASC
+                    ),
+                    expected AS (
+                        SELECT p.video_id, p.category_id,
+                               NULLIF(v.latest_updated_at, '')::timestamptz AS latest_updated_at
+                        FROM picked p
+                        JOIN aggregated_videos v ON v.id = p.video_id
+                    ),
+                    differences AS (
+                        (SELECT * FROM expected
+                         EXCEPT
+                         SELECT video_id, category_id, latest_updated_at FROM video_categories)
+                        UNION ALL
+                        (SELECT video_id, category_id, latest_updated_at FROM video_categories
+                         EXCEPT
+                         SELECT * FROM expected)
+                    )
+                    SELECT count(*) FROM differences
+                    """
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    legacy = (
+        await db.execute(
+            text(
+                """
+                SELECT
+                    (SELECT count(*) FROM information_schema.columns
+                     WHERE table_schema = 'public'
+                       AND table_name = 'aggregated_videos'
+                       AND column_name = 'system_category')
+                  + (SELECT count(*) FROM pg_trigger
+                     WHERE tgname IN (
+                         'trg_sync_video_categories_insert',
+                         'trg_sync_video_categories_update'
+                     ))
+                  + (SELECT count(*) FROM pg_proc
+                     WHERE proname = 'sync_video_categories_from_legacy')
+                  + (SELECT count(*) FROM pg_indexes
+                     WHERE schemaname = 'public'
+                       AND indexname IN (
+                           'ix_aggregated_videos_category',
+                           'ix_aggregated_videos_cat_updated'
+                     )) AS legacy_category_schema
+                """
+            )
+        )
+    ).mappings().one()
+    counts.update({key: int(value) for key, value in legacy.items()})
+    return counts

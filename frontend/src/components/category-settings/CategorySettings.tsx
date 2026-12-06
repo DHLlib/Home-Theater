@@ -15,6 +15,7 @@ import {
   getCategoryRemotes,
   refreshRemoteCategories,
   type CategoryNode,
+  type CategoryLinkJob,
   type CategoryOverview,
   type RemoteCategoryItem,
 } from "../../api/category-settings";
@@ -31,6 +32,7 @@ type Adding = { kind: "big" | "child"; parentId?: number } | null;
 type DeleteTarget = { kind: "big" | "child"; id: number } | null;
 interface PendingJob {
   id: string;
+  action: CategoryLinkJob["action"];
   label: string;
 }
 
@@ -180,6 +182,14 @@ export default function CategorySettings() {
 
   const scrollDetailTop = () => {
     detailScrollRef.current?.scrollTo({ top: 0 });
+  };
+
+  const trackPendingJob = (job: CategoryLinkJob, label: string) => {
+    setPendingJobs((prev) => [
+      ...prev,
+      { id: job.id, action: job.action, label },
+    ]);
+    hadPendingJobsRef.current = true;
   };
 
   const load = useCallback(async (silent = false) => {
@@ -633,15 +643,16 @@ export default function CategorySettings() {
       for (const item of results) {
         if (!item) continue;
         const { job, status } = item;
+        const actionLabel = job.action === "detach" ? "解除挂载" : "挂载";
         if (status.state === "done") {
           finished.add(job.id);
           toastSuccess(
-            `「${job.label}」挂载完成 · 重算 ${fmt(status.affected_videos)} 个视频`
+            `「${job.label}」${actionLabel}完成 · 重算 ${fmt(status.affected_videos)} 个视频`
           );
         } else if (status.state === "failed") {
           finished.add(job.id);
           toastError(
-            `挂载「${job.label}」失败：${status.error ?? "未知错误"}`
+            `${actionLabel}「${job.label}」失败：${status.error ?? "未知错误"}`
           );
         }
       }
@@ -695,11 +706,7 @@ export default function CategorySettings() {
         })),
         selectedCategory.name
       );
-      setPendingJobs((prev) => [
-        ...prev,
-        { id: job.id, label: selectedCategory.name },
-      ]);
-      hadPendingJobsRef.current = true;
+      trackPendingJob(job, selectedCategory.name);
     } catch {
       // 入队失败：恢复本地状态；服务端错误已由 client toast
       void load(true);
@@ -719,18 +726,16 @@ export default function CategorySettings() {
           : row
       )
     );
+    setAttachedChecked(new Set());
     scrollDetailTop();
     setBusy(true);
     try {
-      const result = await detachCategoryLinks([
+      const job = await detachCategoryLinks([
         { site_id: item.site_id, remote_id: item.remote_id },
       ]);
-      setAttachedChecked(new Set());
-      toastSuccess(`已解除「${item.name}」· 重算 ${fmt(result.affected_videos)} 个视频`);
-      refreshCategoryViews();
-      void load(true);
+      trackPendingJob(job, item.name);
     } catch {
-      // client 已统一 toast
+      // 入队失败：恢复本地状态；服务端错误已由 client toast
       void load(true);
     } finally {
       setBusy(false);
@@ -768,14 +773,12 @@ export default function CategorySettings() {
     scrollDetailTop();
     setBusy(true);
     try {
-      const result = await detachCategoryLinks(
+      const job = await detachCategoryLinks(
         items.map((item) => ({ site_id: item.site_id, remote_id: item.remote_id }))
       );
-      toastSuccess(`已解除 ${items.length} 个远程分类 · 重算 ${fmt(result.affected_videos)} 个视频`);
-      refreshCategoryViews();
-      void load(true);
+      trackPendingJob(job, `${items.length} 个远程分类`);
     } catch {
-      // client 已统一 toast
+      // 入队失败：恢复本地状态；服务端错误已由 client toast
       void load(true);
     } finally {
       setBusy(false);

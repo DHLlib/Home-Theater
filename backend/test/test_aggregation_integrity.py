@@ -10,13 +10,18 @@ from app.models import (
     CleanupCandidate,
     CleanupRecoveryTitle,
     Site,
+    SiteCategoryLink,
+    SiteRemoteCategory,
+    SystemCategory,
     VideoCache,
+    VideoCategory,
 )
 from app.services.catalog.aggregator import (
     _rebuild_aggregated_tables_pg,
     audit_aggregation_integrity,
     audit_stale_aggregate_sources,
     incrementally_update_aggregated_tables,
+    rebuild_aggregated_tables,
     repair_orphan_aggregate_sources,
 )
 
@@ -55,6 +60,10 @@ async def test_aggregation_integrity_accepts_consistent_rows(db_session):
         "source_count_mismatch",
         "duplicate_sources",
         "empty_norm_titles",
+        "remote_category_mismatch",
+        "link_remote_category_mismatch",
+        "video_category_diff",
+        "legacy_category_schema",
     }
     assert all(value == 0 for value in counts.values())
 
@@ -84,6 +93,9 @@ async def test_aggregation_integrity_detects_orphans_counts_and_empty_keys(db_se
 
 async def test_repair_orphan_aggregate_sources_restores_link_and_count(db_session):
     db_session.add(Site(id=1, name="站点", base_url="https://example.com"))
+    db_session.add(
+        SiteRemoteCategory(id=101, site_id=1, remote_id="6", name="动作片")
+    )
     video = await _video("伟大的长征", "伟大的长征", 2)
     db_session.add(video)
     await db_session.flush()
@@ -94,6 +106,7 @@ async def test_repair_orphan_aggregate_sources_restores_link_and_count(db_sessio
             title="伟大的长征",
             norm_title="伟大的长征",
             year=2026,
+            type_id=6,
             source_updated_at="2026-11-23 23:30:27",
         )
     )
@@ -116,6 +129,7 @@ async def test_repair_orphan_aggregate_sources_restores_link_and_count(db_sessio
     assert [(source.site_id, source.original_id) for source in sources] == [
         (1, "source-1")
     ]
+    assert sources[0].remote_category_id == 101
 
     refreshed = await db_session.get(AggregatedVideoV3, video.id)
     assert refreshed is not None
@@ -172,8 +186,98 @@ async def test_full_rebuild_rolls_back_as_one_transaction(
     assert len(old_sources) == 1
 
 
+async def test_full_rebuild_rolls_back_projection_failure(db_session, monkeypatch):
+    db_session.add(Site(id=1, name="站点", base_url="https://example.com"))
+    old_video = await _video("旧视频", "旧视频", 1)
+    db_session.add(old_video)
+    await db_session.flush()
+    db_session.add(_source(old_video, 1, "old-source"))
+    db_session.add(
+        VideoCache(
+            site_id=1,
+            original_id="new-source",
+            title="新视频",
+            norm_title="新视频",
+            year=2026,
+        )
+    )
+    await db_session.commit()
+
+    async def fail_projection(db):
+        raise RuntimeError("projection failed")
+
+    monkeypatch.setattr(
+        "app.services.catalog.aggregator.backfill_video_categories", fail_projection
+    )
+    assert await rebuild_aggregated_tables(db_session) is False
+
+    # rollback 后同一 session 必须可继续使用，且旧读模型仍在。
+    rows = (
+        await db_session.execute(
+            select(AggregatedVideoV3).where(
+                AggregatedVideoV3.norm_title == "旧视频"
+            )
+        )
+    ).scalars().all()
+    assert [row.title for row in rows] == ["旧视频"]
+
+
+async def test_full_rebuild_populates_remote_ids_by_site(db_session):
+    db_session.add_all(
+        [
+            Site(id=1, name="站点一", base_url="https://one.example.com"),
+            Site(id=2, name="站点二", base_url="https://two.example.com"),
+            SiteRemoteCategory(id=101, site_id=1, remote_id="6", name="动作片"),
+            SiteRemoteCategory(id=102, site_id=2, remote_id="6", name="动作片"),
+            VideoCache(
+                site_id=1,
+                original_id="source-1",
+                title="新视频",
+                norm_title="新视频",
+                year=2026,
+                type_id=6,
+            ),
+            VideoCache(
+                site_id=2,
+                original_id="source-2",
+                title="新视频",
+                norm_title="新视频",
+                year=2026,
+                type_id=6,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    await _rebuild_aggregated_tables_pg(db_session)
+
+    sources = (await db_session.execute(select(AggregatedSource))).scalars().all()
+    assert {
+        (source.site_id, source.remote_category_id) for source in sources
+    } == {(1, 101), (2, 102)}
+
+
 async def test_incremental_aggregate_commits_video_and_sources_together(db_session):
     db_session.add(Site(id=1, name="站点", base_url="https://example.com"))
+    db_session.add(
+        SiteRemoteCategory(id=101, site_id=1, remote_id="6", name="动作片")
+    )
+    await db_session.flush()
+    db_session.add_all(
+        [
+            SystemCategory(id=10, parent_id=None, name="电影"),
+            SystemCategory(id=11, parent_id=10, name="动作片"),
+        ]
+    )
+    await db_session.flush()
+    db_session.add(
+        SiteCategoryLink(
+            site_id=1,
+            remote_id="6",
+            remote_category_id=101,
+            system_category_id=11,
+        )
+    )
     db_session.add_all(
         [
             VideoCache(
@@ -182,6 +286,7 @@ async def test_incremental_aggregate_commits_video_and_sources_together(db_sessi
                 title="新视频",
                 norm_title="新视频",
                 year=2026,
+                type_id=6,
             ),
             VideoCache(
                 site_id=1,
@@ -189,6 +294,7 @@ async def test_incremental_aggregate_commits_video_and_sources_together(db_sessi
                 title="新视频",
                 norm_title="新视频",
                 year=2026,
+                type_id=6,
             ),
         ]
     )
@@ -211,6 +317,10 @@ async def test_incremental_aggregate_commits_video_and_sources_together(db_sessi
         )
     ).scalars().all()
     assert len(sources) == 2
+    assert {source.remote_category_id for source in sources} == {101}
+    projection = await db_session.get(VideoCategory, videos[0].id)
+    assert projection is not None
+    assert projection.category_id == 11
 
 
 async def test_incremental_aggregate_rolls_back_on_source_failure(

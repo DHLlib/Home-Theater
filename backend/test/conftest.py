@@ -39,10 +39,20 @@ async def _prepare_database():
                 "ON aggregated_videos (norm_title, (coalesce(year, -1)))"
             )
         )
-    from app.services.catalog.video_category_projection import ensure_projection_trigger
-
-    async with async_session_factory() as db:
-        await ensure_projection_trigger(db)
+        # create_all/drop_all 不会清理旧触发器函数；继承旧测试库时必须显式升级，
+        # 否则残留同步逻辑会绕过新模型并掩盖缺失的投影写入。
+        await conn.execute(
+            text("DROP TRIGGER IF EXISTS trg_sync_video_categories_insert ON aggregated_videos")
+        )
+        await conn.execute(
+            text("DROP TRIGGER IF EXISTS trg_sync_video_categories_update ON aggregated_videos")
+        )
+        await conn.execute(text("DROP FUNCTION IF EXISTS sync_video_categories_from_legacy()"))
+        await conn.execute(text("DROP INDEX IF EXISTS ix_aggregated_videos_cat_updated"))
+        await conn.execute(text("DROP INDEX IF EXISTS ix_aggregated_videos_category"))
+        await conn.execute(
+            text("ALTER TABLE aggregated_videos DROP COLUMN IF EXISTS system_category")
+        )
     yield
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)

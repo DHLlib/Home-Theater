@@ -1,19 +1,19 @@
-"""分类查询走预聚合表（_query_aggregated_cache 分类过滤）测试。
+"""分类查询走预聚合表与 video_categories 投影。
 
-覆盖视频级分类（aggregated_videos.system_category）的查询语义：
-- 命中预聚合表、按视频级分类过滤、跨页不重复
-- 分类不存在/无视频时返回空响应
-- 聚合表为空时：带分类返回空列表（不 fallback 到实时路径），不带分类返回 None
+覆盖视频级分类过滤、跨页不重复、空分类与未分类语义：
+已分类 = 存在投影行；未分类 = 不存在投影行。
 """
 
 import asyncio
 import contextlib
 import time
+from datetime import datetime
 
 import pytest
 
 from app.api.videos import common as videos
 from app.api.videos.common import _query_aggregated_cache
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.models import (
@@ -22,6 +22,7 @@ from app.models import (
     HiddenVideo,
     Site,
     SystemCategory,
+    VideoCategory,
 )
 
 
@@ -50,7 +51,6 @@ async def _make_site(db, site_id: int, enabled: bool = True) -> Site:
 
 async def _add_video(db, title, year, sources, system_category=None):
     """sources: list of (site_id, original_id, type_id, type_name)。"""
-    # Flush pending system categories before the projection trigger runs.
     await db.flush()
     video = AggregatedVideoV3(
         title=title,
@@ -59,10 +59,26 @@ async def _add_video(db, title, year, sources, system_category=None):
         norm_title=title.lower(),
         latest_updated_at="2024-01-01 00:00:00",
         source_count=len(sources),
-        system_category=system_category,
     )
     db.add(video)
     await db.flush()
+    if system_category:
+        category_id = await db.scalar(
+            select(SystemCategory.id)
+            .where(SystemCategory.name == system_category)
+            .order_by(SystemCategory.parent_id.is_not(None).desc(), SystemCategory.id)
+            .limit(1)
+        )
+        if category_id is not None:
+            db.add(
+                VideoCategory(
+                    video_id=video.id,
+                    category_id=category_id,
+                    latest_updated_at=datetime.fromisoformat(
+                        "2024-01-01 00:00:00"
+                    ),
+                )
+            )
     for site_id, original_id, type_id, type_name in sources:
         db.add(
             AggregatedSource(
@@ -230,7 +246,7 @@ async def test_disabled_site_content_hidden(db_session):
 
 @pytest.mark.asyncio
 async def test_list_videos_uncategorized(db_session):
-    """「未分类」返回 system_category 为 NULL 的视频。"""
+    """「未分类」返回没有 video_categories 投影行的视频。"""
     await _make_site(db_session, 1)
     db_session.add(SystemCategory(id=11, parent_id=None, name="动作片", enabled=True))
 

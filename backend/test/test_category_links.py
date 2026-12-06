@@ -2,7 +2,7 @@
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.api import category_settings
 from app.api.system_categories import (
@@ -24,6 +24,7 @@ from app.models import (
 )
 from app.schemas import SystemCategoryUpdate
 from app.services.catalog import category_links
+from app.services.catalog.video_category_projection import recompute_video_categories
 
 
 async def _site(db, site_id=1, enabled=True):
@@ -78,10 +79,20 @@ async def _video(db, title, sources):
         norm_title=title.lower(),
         latest_updated_at="2024-01-01 00:00:00",
         source_count=len(sources),
-        system_category=None,
     )
     db.add(video)
     await db.flush()
+    remote_rows = await db.execute(
+        select(
+            SiteRemoteCategory.id,
+            SiteRemoteCategory.site_id,
+            SiteRemoteCategory.remote_id,
+        )
+    )
+    remote_id_map = {
+        (site_id, remote_id): remote_pk
+        for remote_pk, site_id, remote_id in remote_rows.all()
+    }
     for site_id, type_id, type_name in sources:
         db.add(
             AggregatedSource(
@@ -91,6 +102,7 @@ async def _video(db, title, sources):
                 site_name=f"site-{site_id}",
                 type_name=type_name,
                 type_id=type_id,
+                remote_category_id=remote_id_map.get((site_id, str(type_id))),
                 updated_at="2024-01-01 00:00:00",
             )
         )
@@ -156,22 +168,71 @@ async def test_vote_uses_site_links_and_sort_tiebreak(db_session):
         ],
     )
     await db_session.commit()
-    by_id, by_name, sort_order = await category_links.load_category_decision_maps(
-        db_session
-    )
-    picked = category_links.pick_system_category(
-        [(1, 6, "动作片"), (1, 7, "科幻片")], by_id, by_name, sort_order
-    )
-    assert picked == "动作片"
+    await recompute_video_categories(db_session, [video.id])
+    assert await _video_category_name(db_session, video.id) == "动作片"
 
-    # 再加一个来源指向科幻片，票数反超
-    picked = category_links.pick_system_category(
-        [(1, 6, "动作片"), (1, 7, "科幻片"), (1, 7, "科幻片")],
-        by_id,
-        by_name,
-        sort_order,
+    # 再加一个来源指向科幻片，SQL 投票结果应反超。
+    remote_7_id = await db_session.scalar(
+        select(SiteRemoteCategory.id).where(
+            SiteRemoteCategory.site_id == 1,
+            SiteRemoteCategory.remote_id == "7",
+        )
     )
-    assert picked == "科幻片"
+    db_session.add(
+        AggregatedSource(
+            aggregated_video_id=video.id,
+            site_id=1,
+            original_id="多来源-7-extra",
+            site_name="site-1",
+            type_name="科幻片",
+            type_id=7,
+            remote_category_id=remote_7_id,
+            updated_at="2024-01-01 00:00:00",
+        )
+    )
+    await db_session.flush()
+    await recompute_video_categories(db_session, [video.id])
+    assert await _video_category_name(db_session, video.id) == "科幻片"
+
+
+@pytest.mark.asyncio
+async def test_recompute_skips_unchanged_rows_but_refreshes_sort_time(db_session):
+    await _site(db_session)
+    _parent, action, _scifi = await _categories(db_session)
+    await _remotes(db_session)
+    video = await _video(db_session, "动作大片", [(1, 6, "动作片")])
+    await category_links.attach_links(
+        db_session,
+        [{"site_id": 1, "remote_id": "6", "system_category_id": action.id}],
+    )
+    await db_session.commit()
+    await recompute_video_categories(db_session, [video.id])
+    await db_session.commit()
+
+    async def projection_version():
+        return (
+            await db_session.execute(
+                text(
+                    "SELECT xmin::text, updated_at, latest_updated_at "
+                    "FROM video_categories WHERE video_id = :video_id"
+                ),
+                {"video_id": video.id},
+            )
+        ).one()
+
+    before = await projection_version()
+    await recompute_video_categories(db_session, [video.id])
+    await db_session.commit()
+    assert await projection_version() == before
+
+    video.latest_updated_at = "2024-02-01 00:00:00"
+    await db_session.flush()
+    await recompute_video_categories(db_session, [video.id])
+    await db_session.commit()
+    after = await projection_version()
+    assert after.latest_updated_at != before.latest_updated_at
+    assert after.xmin != before.xmin
+    assert await _video_category_name(db_session, video.id) == "动作片"
 
 
 @pytest.mark.asyncio
@@ -244,12 +305,13 @@ async def test_rename_keeps_link_and_repoints_video(db_session):
     _parent, action, _scifi = await _categories(db_session)
     await _remotes(db_session)
     video = await _video(db_session, "动作大片", [(1, 6, "动作片")])
-    video.system_category = "动作片"
     await db_session.commit()
     await category_links.attach_links(
         db_session,
         [{"site_id": 1, "remote_id": "6", "system_category_id": action.id}],
     )
+    await db_session.commit()
+    await category_links.attach_affected_videos(db_session, [(1, "6")])
     await db_session.commit()
 
     await update_system_category(
@@ -335,6 +397,72 @@ async def test_async_queue_marks_invalid_big_category_failed(db_session):
 
 
 @pytest.mark.asyncio
+async def test_detach_recovery_recomputes_requested_keys_after_partial_delete(db_session):
+    await _site(db_session)
+    _parent, action, _scifi = await _categories(db_session)
+    await _remotes(db_session)
+    video = await _video(db_session, "动作大片", [(1, 6, "动作片")])
+    await category_links.attach_links(
+        db_session,
+        [{"site_id": 1, "remote_id": "6", "system_category_id": action.id}],
+    )
+    await db_session.commit()
+    await category_links.attach_affected_videos(db_session, [(1, "6")])
+    await db_session.commit()
+
+    # 模拟旧版本在关系删除 commit 后、投影重算前崩溃的状态。
+    await category_links.detach_links(db_session, [{"site_id": 1, "remote_id": "6"}])
+    await db_session.commit()
+    job = await enqueue_job(
+        db_session,
+        action="detach",
+        items=[{"site_id": 1, "remote_id": "6"}],
+        label="动作片",
+    )
+    assert await process_next_job(db_session) is True
+    assert await _video_category_name(db_session, video.id) is None
+    assert (await db_session.get(CategoryLinkJob, job.id)).state == "done"
+
+
+@pytest.mark.asyncio
+async def test_detach_rolls_back_relationship_when_projection_fails(
+    db_session, monkeypatch
+):
+    await _site(db_session)
+    _parent, action, _scifi = await _categories(db_session)
+    await _remotes(db_session)
+    video = await _video(db_session, "动作大片", [(1, 6, "动作片")])
+    await category_links.attach_links(
+        db_session,
+        [{"site_id": 1, "remote_id": "6", "system_category_id": action.id}],
+    )
+    await db_session.commit()
+    await category_links.attach_affected_videos(db_session, [(1, "6")])
+    await db_session.commit()
+    video_id = video.id
+
+    async def fail_projection(*args):
+        raise RuntimeError("projection failed")
+
+    monkeypatch.setattr(
+        "app.services.catalog.category_link_queue.attach_affected_videos",
+        fail_projection,
+    )
+    job = await enqueue_job(
+        db_session,
+        action="detach",
+        items=[{"site_id": 1, "remote_id": "6"}],
+        label="动作片",
+    )
+    assert await process_next_job(db_session) is True
+    assert await db_session.scalar(
+        select(func.count()).select_from(SiteCategoryLink)
+    ) == 1
+    assert await _video_category_name(db_session, video_id) == "动作片"
+    assert (await db_session.get(CategoryLinkJob, job.id)).state == "failed"
+
+
+@pytest.mark.asyncio
 async def test_category_settings_api_overview_attach_and_detach(db_session):
     await _site(db_session)
     _parent, action, _scifi = await _categories(db_session)
@@ -398,7 +526,24 @@ async def test_category_settings_api_overview_attach_and_detach(db_session):
             "/api/category-settings/links",
             json={"items": [{"site_id": 1, "remote_id": "6"}]},
         )
-        assert detached.status_code == 200, detached.text
-        assert detached.json()["unlinked"] == 1
+        assert detached.status_code == 202, detached.text
+        detach_job = detached.json()
+        assert detach_job["action"] == "detach"
+        assert detach_job["state"] == "queued"
+        # HTTP 只入队：worker 执行前，关系和投影都保持原状。
+        assert await db_session.scalar(
+            select(func.count()).select_from(SiteCategoryLink)
+        ) == 1
+        assert await _video_category_name(db_session, video.id) == "动作片"
+
+        assert await process_next_job(db_session) is True
+        detach_status = await client.get(
+            f"/api/category-settings/jobs/{detach_job['id']}"
+        )
+        assert detach_status.json()["state"] == "done"
+        assert detach_status.json()["affected_videos"] == 1
+        assert await db_session.scalar(
+            select(func.count()).select_from(SiteCategoryLink)
+        ) == 0
         await db_session.refresh(video)
         assert await _video_category_name(db_session, video.id) is None

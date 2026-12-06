@@ -102,6 +102,8 @@ CHANNEL_PRIORITY_CLEANUP = 60
 FULL_CRAWL_LOCK_TIMEOUT = 5.0                 # 全量刮削等待全局操作锁的上限（秒）
 CLEANUP_PROGRESS_REPORT_SECONDS = 1.0         # 清理任务向协调器回报进度的间隔（秒）
 CATEGORY_QUEUE_POLL_SECONDS = 0.35           # 分类挂载后端队列空闲轮询间隔（秒）
+CATEGORY_PROJECTION_CHUNK_SIZE = 5000         # 分类投影每批重算的视频数
+CATEGORY_PROJECTION_ADVISORY_LOCK = 911_011   # 聚合与分类任务共用的投影写锁
 CLEANUP_LOCK_TIMEOUT = 5.0                    # 清理任务等待全局操作锁的上限（秒）
 
 # ------------------------------------------------------------------

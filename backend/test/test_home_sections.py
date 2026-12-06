@@ -1,6 +1,9 @@
+from datetime import datetime
+
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import select
 
 from app.api.videos import common as videos_module
 from app.api.videos import router
@@ -11,6 +14,7 @@ from app.models import (
     Site,
     SystemCategory,
     VideoCache,
+    VideoCategory,
 )
 
 
@@ -63,7 +67,6 @@ async def _add_video(
     original_id: str | None = None,
     remarks: str = "HD",
 ) -> AggregatedVideoV3:
-    # Flush pending system categories before the projection trigger runs.
     await db.flush()
     video = AggregatedVideoV3(
         title=title,
@@ -71,11 +74,27 @@ async def _add_video(
         year=year,
         poster_url=poster_url,
         latest_updated_at=updated_at,
-        system_category=category,
         source_count=1,
     )
     db.add(video)
     await db.flush()
+    if category:
+        category_id = await db.scalar(
+            select(SystemCategory.id)
+            .where(SystemCategory.name == category)
+            .order_by(SystemCategory.parent_id.is_not(None).desc(), SystemCategory.id)
+            .limit(1)
+        )
+        if category_id is not None:
+            db.add(
+                VideoCategory(
+                    video_id=video.id,
+                    category_id=category_id,
+                    latest_updated_at=(
+                        datetime.fromisoformat(updated_at) if updated_at else None
+                    ),
+                )
+            )
     db.add(
         AggregatedSource(
             aggregated_video_id=video.id,

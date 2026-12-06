@@ -175,19 +175,7 @@ async def _reset_legacy_category_data() -> None:
             await conn.execute(text("DELETE FROM site_category_mappings"))
             await conn.execute(text("DELETE FROM site_category_overrides"))
             await conn.execute(text("UPDATE sites SET categories = NULL"))
-            # 直接重建列，避免对聚合大表逐行 UPDATE；索引由后续启动检查重建。
-            await conn.execute(
-                text(
-                    "ALTER TABLE aggregated_videos "
-                    "DROP COLUMN IF EXISTS system_category"
-                )
-            )
-            await conn.execute(
-                text(
-                    "ALTER TABLE aggregated_videos "
-                    "ADD COLUMN system_category VARCHAR"
-                )
-            )
+            # 旧分类列由显式 REFACTOR-DATA-001 完成迁移；此处只清理旧映射。
             await conn.execute(
                 text(
                     "INSERT INTO app_config (key, value, updated_at) "
@@ -280,14 +268,6 @@ async def _ensure_pg_trgm_indexes() -> None:
                     "CREATE INDEX IF NOT EXISTS ix_aggregated_videos_title_doubled_trgm "
                     "ON aggregated_videos USING gin "
                     "((regexp_replace(lower(title), '(.)', '\\1\\1', 'g')) gin_trgm_ops)"
-                )
-            )
-            # 分类分页：按分类 + 最新排序取前 N，缺这个复合索引会沿「最新」索引
-            # 扫过大量不匹配的行（实测 67ms → 1ms 级别）
-            await conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_aggregated_videos_cat_updated "
-                    "ON aggregated_videos (system_category, latest_updated_at DESC)"
                 )
             )
             # 1–2 字搜索走 lower(title) LIKE 'kw%'，需要 text_pattern_ops 才能用上索引
@@ -417,31 +397,6 @@ async def _ensure_progress_unique_index() -> None:
         log.warning(f"升级 play_progress 唯一索引失败: {exc}")
 
 
-async def _ensure_aggregate_category_column() -> None:
-    """确保 aggregated_videos.system_category 列与索引存在（不再启动回填）。"""
-    from sqlalchemy import text
-
-    from app.db import engine
-
-    log = logging.getLogger(__name__)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "ALTER TABLE aggregated_videos "
-                    "ADD COLUMN IF NOT EXISTS system_category VARCHAR"
-                )
-            )
-            await conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_aggregated_videos_category "
-                    "ON aggregated_videos (system_category)"
-                )
-            )
-    except Exception as exc:
-        log.warning(f"初始化视频级分类失败: {exc}")
-
-
 async def _ensure_video_cache_detail_failure_columns() -> None:
     """补齐 video_cache 的补全失败标记列（create_all 不会给旧表加列）。"""
     from sqlalchemy import text
@@ -548,7 +503,6 @@ async def lifespan(app: FastAPI):
     await _fix_postgres_sequences()
     await _ensure_progress_unique_index()
     await _reset_legacy_category_data()
-    await _ensure_aggregate_category_column()
     await _ensure_video_cache_detail_failure_columns()
     await _ensure_recommended_video_id_column()
     await _ensure_pg_trgm_indexes()
@@ -624,10 +578,7 @@ async def lifespan(app: FastAPI):
         recover_jobs,
         run_category_link_worker,
     )
-    from app.services.catalog.video_category_projection import ensure_projection_trigger
-
     async with async_session_factory() as db:
-        await ensure_projection_trigger(db)
         await recover_jobs(db)
     category_queue_task = asyncio.create_task(
         run_category_link_worker(async_session_factory)

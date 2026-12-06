@@ -28,6 +28,10 @@ _LABELS = {
     "source_count_mismatch": "source_count 与实际来源数不一致",
     "duplicate_sources": "重复来源",
     "empty_norm_titles": "空归一化键",
+    "remote_category_mismatch": "来源远程分类外键缺失或错配",
+    "link_remote_category_mismatch": "挂载远程分类外键缺失或错配",
+    "video_category_diff": "视频分类投影与来源投票不一致",
+    "legacy_category_schema": "旧分类列、触发器或索引残留",
 }
 
 

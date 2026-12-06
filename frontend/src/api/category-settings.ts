@@ -46,13 +46,6 @@ export interface CategoryLinkInput {
   system_category_id: number;
 }
 
-export interface CategoryActionResult {
-  ok: boolean;
-  linked?: number;
-  unlinked?: number;
-  affected_videos: number;
-}
-
 export interface CategoryLinkJob {
   ok?: boolean;
   id: string;
@@ -97,7 +90,7 @@ export const getCategoryLinkJob = (jobId: string) =>
   );
 
 export const detachCategoryLinks = (items: { site_id: number; remote_id: string }[]) =>
-  delWithBody<CategoryActionResult>("/api/category-settings/links", { items }, 120000);
+  delWithBody<CategoryLinkJob>("/api/category-settings/links", { items }, 15000);
 
 export const refreshRemoteCategories = () =>
   post<RefreshResult>("/api/category-settings/refresh", {}, 180000);

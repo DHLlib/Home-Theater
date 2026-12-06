@@ -4,11 +4,11 @@ Run from the backend directory:
 
     python scripts/refactor_data_001.py --apply
 
-The script is idempotent. It only adds columns/tables/indexes and backfills
-new nullable columns; it does not drop old columns. Destructive history cleanup
-is opt-in with --clear-history.
+The script is idempotent. It adds the integer category identity, backfills it in
+batches, rebuilds `video_categories` from source facts, then removes the legacy
+`aggregated_videos.system_category` column, triggers and indexes.
 
-Stop the backend before running against a production dataset.
+Stop the backend before running against a production dataset and take a backup.
 """
 from __future__ import annotations
 
@@ -129,7 +129,11 @@ async def preflight() -> None:
                 )
             )
         ).scalar_one()
-        logger.info("preflight: %s invalid timestamp prefixes (will map to NULL)", bad_ts)
+        if bad_ts:
+            raise SystemExit(
+                f"preflight: {bad_ts} invalid timestamp prefixes; normalize them before migration"
+            )
+        logger.info("preflight: timestamp prefixes valid; empty values become NULL")
 
 
 async def apply_schema() -> None:
@@ -238,7 +242,7 @@ async def backfill_links() -> None:
                 UPDATE site_category_links l
                 SET remote_category_id = rc.id
                 FROM site_remote_categories rc
-                WHERE l.remote_category_id IS NULL
+                WHERE l.remote_category_id IS DISTINCT FROM rc.id
                   AND l.site_id = rc.site_id
                   AND l.remote_id = rc.remote_id
                 """
@@ -282,7 +286,7 @@ async def backfill_sources() -> None:
                     SET remote_category_id = rc.id
                     FROM site_remote_categories rc
                     WHERE s.id BETWEEN :lo AND :hi
-                      AND s.remote_category_id IS NULL
+                      AND s.remote_category_id IS DISTINCT FROM rc.id
                       AND s.type_id IS NOT NULL
                       AND rc.site_id = s.site_id
                       AND rc.remote_id = s.type_id::text
@@ -318,70 +322,32 @@ async def backfill_remote_counts() -> None:
         logger.info("remote source counts: %s rows", result.rowcount)
 
 
-async def backfill_projection() -> None:
-    async with engine.begin() as conn:
-        # Safe cast avoids one malformed legacy string aborting the whole backfill.
-        await conn.execute(
-            text(
-                """
-                CREATE OR REPLACE FUNCTION refactor_safe_timestamptz(v text)
-                RETURNS timestamptz
-                LANGUAGE plpgsql
-                IMMUTABLE
-                AS $$
-                BEGIN
-                    IF v IS NULL OR v = '' THEN
-                        RETURN NULL;
-                    END IF;
-                    RETURN v::timestamptz;
-                EXCEPTION WHEN others THEN
-                    RETURN NULL;
-                END;
-                $$
-                """
-            )
-        )
-        result = await conn.execute(
-            text(
-                """
-                INSERT INTO video_categories
-                    (video_id, category_id, latest_updated_at, updated_at)
-                SELECT v.id,
-                       sc.id,
-                       refactor_safe_timestamptz(v.latest_updated_at),
-                       now()
-                FROM aggregated_videos v
-                JOIN system_categories sc
-                  ON sc.name = v.system_category
-                 AND sc.parent_id IS NOT NULL
-                WHERE v.system_category IS NOT NULL
-                ON CONFLICT (video_id) DO UPDATE SET
-                    category_id = EXCLUDED.category_id,
-                    latest_updated_at = EXCLUDED.latest_updated_at,
-                    updated_at = now()
-                """
-            )
-        )
-        logger.info("video_categories backfill: %s rows", result.rowcount)
-        await conn.execute(text("DROP FUNCTION IF EXISTS refactor_safe_timestamptz(text)"))
+async def rebuild_projection() -> None:
+    from app.db import async_session_factory
+    from app.services.catalog.video_category_projection import rebuild_all
 
-        # Remove stale projection rows on re-runs where the legacy category no longer maps.
+    async with async_session_factory() as db:
+        rows = await rebuild_all(db)
+        await db.commit()
+    logger.info("video_categories rebuilt from source facts: %s rows", rows)
+
+
+async def drop_legacy_schema() -> None:
+    """新投影已重建后，彻底删除旧文本分类写路径。"""
+    async with engine.begin() as conn:
         await conn.execute(
-            text(
-                """
-                DELETE FROM video_categories vc
-                WHERE NOT EXISTS (
-                    SELECT 1
-                    FROM aggregated_videos v
-                    JOIN system_categories sc
-                      ON sc.name = v.system_category
-                     AND sc.parent_id IS NOT NULL
-                    WHERE v.id = vc.video_id
-                      AND sc.id = vc.category_id
-                )
-                """
-            )
+            text("DROP TRIGGER IF EXISTS trg_sync_video_categories_insert ON aggregated_videos")
         )
+        await conn.execute(
+            text("DROP TRIGGER IF EXISTS trg_sync_video_categories_update ON aggregated_videos")
+        )
+        await conn.execute(text("DROP FUNCTION IF EXISTS sync_video_categories_from_legacy()"))
+        await conn.execute(text("DROP INDEX IF EXISTS ix_aggregated_videos_cat_updated"))
+        await conn.execute(text("DROP INDEX IF EXISTS ix_aggregated_videos_category"))
+        await conn.execute(
+            text("ALTER TABLE aggregated_videos DROP COLUMN IF EXISTS system_category")
+        )
+    logger.info("legacy video category column, triggers and indexes dropped")
 
 
 async def add_foreign_keys() -> None:
@@ -444,42 +410,19 @@ async def clear_history() -> None:
         logger.info("cleared terminal download_tasks: %s rows", result.rowcount)
 
 
-async def verify() -> None:
-    async with engine.connect() as conn:
-        checks = {
-            "small category duplicate names": """
-                SELECT count(*) FROM (
-                    SELECT name FROM system_categories
-                    WHERE parent_id IS NOT NULL
-                    GROUP BY name HAVING count(*) > 1
-                ) x
-            """,
-            "links without remote_category_id": """
-                SELECT count(*) FROM site_category_links WHERE remote_category_id IS NULL
-            """,
-            "sources without remote_category_id": """
-                SELECT count(*) FROM aggregated_sources WHERE remote_category_id IS NULL
-            """,
-            "projection rows": "SELECT count(*) FROM video_categories",
-            "projection category mismatch": """
-                SELECT count(*)
-                FROM video_categories vc
-                JOIN aggregated_videos v ON v.id = vc.video_id
-                JOIN system_categories sc ON sc.id = vc.category_id
-                WHERE v.system_category IS DISTINCT FROM sc.name
-            """,
-            "legacy category names without small category": """
-                SELECT count(*)
-                FROM aggregated_videos v
-                LEFT JOIN system_categories sc
-                  ON sc.name = v.system_category
-                 AND sc.parent_id IS NOT NULL
-                WHERE v.system_category IS NOT NULL AND sc.id IS NULL
-            """,
-        }
-        for name, sql in checks.items():
-            value = (await conn.execute(text(sql))).scalar_one()
-            logger.info("verify %s = %s", name, value)
+async def verify(*, check_legacy: bool = True) -> None:
+    from app.db import async_session_factory
+    from app.services.catalog.aggregator import audit_aggregation_integrity
+
+    async with async_session_factory() as db:
+        counts = await audit_aggregation_integrity(db)
+    failed = False
+    for name, value in counts.items():
+        logger.info("verify %s = %s", name, value)
+        if check_legacy or name != "legacy_category_schema":
+            failed |= value > 0
+    if failed:
+        raise SystemExit("category migration verification failed; see non-zero checks above")
 
 
 async def main() -> None:
@@ -506,13 +449,11 @@ async def main() -> None:
         await backfill_links()
         await backfill_sources()
         await backfill_remote_counts()
-        await backfill_projection()
+        await rebuild_projection()
         await add_foreign_keys()
-        from app.db import async_session_factory
-        from app.services.catalog.video_category_projection import ensure_projection_trigger
-
-        async with async_session_factory() as db:
-            await ensure_projection_trigger(db)
+        # 数据与投影先验收，再执行旧结构删除；删后做第二次完整验收。
+        await verify(check_legacy=False)
+        await drop_legacy_schema()
         if args.clear_history:
             await clear_history()
     await verify()
