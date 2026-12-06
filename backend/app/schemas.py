@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.constants import PLAYBACK_EVENT_BATCH_LIMIT
+from app.constants import DOWNLOAD_BATCH_MAX_EPISODES, PLAYBACK_EVENT_BATCH_LIMIT
 
 
 class Episode(BaseModel):
@@ -129,7 +129,9 @@ class DownloadBatchCreate(BaseModel):
     original_id: str
     title: str
     year: int | None = None
-    episodes: list[DownloadBatchItem]
+    episodes: list[DownloadBatchItem] = Field(
+        max_length=DOWNLOAD_BATCH_MAX_EPISODES
+    )
 
 
 class DownloadBatchResult(BaseModel):

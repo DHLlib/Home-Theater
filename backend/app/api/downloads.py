@@ -11,7 +11,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import AppConfig, DownloadTask, Site
-from app.schemas import DownloadBatchCreate, DownloadBatchResult, DownloadTaskCreate
+from app.schemas import (
+    DownloadBatchCreate,
+    DownloadBatchItem,
+    DownloadBatchResult,
+    DownloadTaskCreate,
+)
 from app.services.downloads.downloader import pause as dl_pause, request_stop, resume as dl_resume
 from app.services.shared.notify_sender import Event, notify_sender
 from app.services.playback.parser import is_hls_suffix
@@ -163,26 +168,28 @@ async def create_download_batch(
 async def _do_create_batch(
     req: DownloadBatchCreate, db: AsyncSession, root: str
 ) -> DownloadBatchResult:
-    created: list[int] = []
-    skipped: list[int] = []
-    recreated: list[int] = []
-
-    for ep in req.episodes:
-        stmt = (
+    # 一次预取本批涉及集数的最新任务；setdefault 保留 created_at 最新的一条。
+    episode_indices = {ep.episode_index for ep in req.episodes}
+    existing_by_episode: dict[int, DownloadTask] = {}
+    if episode_indices:
+        result = await db.execute(
             select(DownloadTask)
             .where(
                 DownloadTask.source_site_id == req.site_id,
                 DownloadTask.source_video_id == req.original_id,
-                DownloadTask.episode_index == ep.episode_index,
+                DownloadTask.episode_index.in_(episode_indices),
             )
             .order_by(DownloadTask.created_at.desc())
-            .limit(1)
         )
-        result = await db.execute(stmt)
-        existing: DownloadTask | None = result.scalar_one_or_none()
+        for existing in result.scalars():
+            existing_by_episode.setdefault(existing.episode_index, existing)
 
+    # 按输入顺序记录动作，flush 后统一取 ID，保持 created/skipped/recreated 语义。
+    operations: list[tuple[str, DownloadTask, DownloadBatchItem, bool]] = []
+    for ep in req.episodes:
+        existing = existing_by_episode.get(ep.episode_index)
         if existing and existing.status in ("queued", "downloading", "done"):
-            skipped.append(existing.id)
+            operations.append(("skipped", existing, ep, False))
             continue
 
         is_recreated = existing is not None and existing.status in ("paused", "error")
@@ -204,13 +211,25 @@ async def _do_create_batch(
             status="queued",
         )
         db.add(task)
-        await db.flush()
-        await db.refresh(task)
+        kind = "recreated" if is_recreated else "created"
+        operations.append((kind, task, ep, is_recreated))
+        # 同一请求重复传入集数时，下一次迭代应看到刚创建的 queued 任务并跳过。
+        existing_by_episode[ep.episode_index] = task
 
-        if is_recreated:
+    # 原逐集 flush/refresh 改为一次 flush；字段均来自输入或 Python 默认值。
+    await db.flush()
+
+    created: list[int] = []
+    skipped: list[int] = []
+    recreated: list[int] = []
+    for kind, task, ep, is_recreated in operations:
+        if kind == "created":
+            created.append(task.id)
+        elif kind == "recreated":
             recreated.append(task.id)
         else:
-            created.append(task.id)
+            skipped.append(task.id)
+            continue
 
         logger.info(
             "download_batch_created task_id=%d title=%s episode=%s recreated=%s",
@@ -219,6 +238,7 @@ async def _do_create_batch(
             ep.episode_name,
             is_recreated,
         )
+        # 保持每个任务一个原有事件，并维持在 commit 前发送的契约。
         await notify_sender.send("download_events", Event("download_status", {
             "task_id": task.id,
             "status": task.status,
@@ -257,6 +277,43 @@ async def resume_download(task_id: int, db: AsyncSession = Depends(get_db)):
     return task
 
 
+def _delete_download_files_sync(
+    file_path_value: str, task_id: int
+) -> tuple[bool, str | None]:
+    """同步文件系统操作集中在工作线程执行；返回原 API 的删除状态与错误。"""
+    file_path = Path(file_path_value)
+    targets: list[Path] = [file_path]
+
+    # m3u8 任务完成前 file_path 仍是 .m3u8，完成后会被更新为 .mp4；
+    # 实际下载的 .ts 片段临时存放在 .ts_{task_id}/ 目录。
+    if file_path.suffix.lower() == ".m3u8":
+        targets.append(file_path.with_suffix(".mp4"))
+    ts_dir = file_path.parent / f".ts_{task_id}"
+    if ts_dir.exists():
+        targets.append(ts_dir)
+
+    deleted_any = False
+    errors: list[str] = []
+    for target in targets:
+        try:
+            if target.is_file():
+                target.unlink()
+                deleted_any = True
+            elif target.is_dir():
+                shutil.rmtree(target)
+                deleted_any = True
+        except FileNotFoundError:
+            pass
+        except PermissionError:
+            errors.append(f"无权限删除 {target.name}")
+        except Exception as exc:
+            errors.append(f"删除 {target.name} 失败: {exc}")
+
+    if deleted_any:
+        return True, None
+    return False, "; ".join(errors) if errors else "源文件已被删除或不存在"
+
+
 @router.delete("/{task_id}")
 async def delete_download(
     task_id: int,
@@ -273,37 +330,9 @@ async def delete_download(
     file_deleted = False
     file_error = None
     if delete_file and task.file_path:
-        file_path = Path(task.file_path)
-        targets: list[Path] = [file_path]
-
-        # m3u8 任务完成前 file_path 仍是 .m3u8，完成后会被更新为 .mp4；
-        # 实际下载的 .ts 片段临时存放在 .ts_{task_id}/ 目录。
-        if file_path.suffix.lower() == ".m3u8":
-            targets.append(file_path.with_suffix(".mp4"))
-        ts_dir = file_path.parent / f".ts_{task.id}"
-        if ts_dir.exists():
-            targets.append(ts_dir)
-
-        deleted_any = False
-        errors: list[str] = []
-        for target in targets:
-            try:
-                if target.is_file():
-                    target.unlink()
-                    deleted_any = True
-                elif target.is_dir():
-                    shutil.rmtree(target)
-                    deleted_any = True
-            except FileNotFoundError:
-                pass
-            except PermissionError:
-                errors.append(f"无权限删除 {target.name}")
-            except Exception as exc:
-                errors.append(f"删除 {target.name} 失败: {exc}")
-
-        file_deleted = deleted_any
-        if not deleted_any:
-            file_error = "; ".join(errors) if errors else "源文件已被删除或不存在"
+        file_deleted, file_error = await asyncio.to_thread(
+            _delete_download_files_sync, task.file_path, task.id
+        )
 
     await db.delete(task)
     await db.commit()
