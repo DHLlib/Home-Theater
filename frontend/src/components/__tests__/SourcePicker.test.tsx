@@ -75,7 +75,9 @@ describe("SourcePicker (AC-007)", () => {
       />
     );
 
-    expect(screen.getByText("无可用源")).toBeInTheDocument();
+    expect(
+      screen.getByText("来源信息未加载或暂无来源，请关闭后重试")
+    ).toBeInTheDocument();
   });
 
   it("点击遮罩层触发 onCancel", async () => {

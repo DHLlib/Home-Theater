@@ -56,6 +56,69 @@ export default function DetailModalHost() {
     openPathRef.current !== location.pathname;
   if (navAwayClose) return null;
 
+  // 直接访问/刷新带 ?detail=1 的链接会丢失 navigation state。这里不能静默
+  // 什么都不渲染，否则用户只看到一张空页面，不知道是入口失效。
+  if (open && !item) {
+    return createPortal(
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="详情入口已失效"
+        onClick={(e) => {
+          if (e.target === e.currentTarget) close();
+        }}
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 900,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 24,
+          background: "var(--scrim)",
+          backdropFilter: "blur(12px)",
+        }}
+      >
+        <div
+          style={{
+            maxWidth: 360,
+            padding: 20,
+            borderRadius: 16,
+            background: "var(--bg-elevated)",
+            border: "1px solid var(--border)",
+            color: "var(--text-primary)",
+            display: "flex",
+            flexDirection: "column",
+            gap: 12,
+          }}
+        >
+          <strong style={{ fontSize: 15 }}>详情入口已失效</strong>
+          <span style={{ fontSize: 13, color: "var(--text-secondary)" }}>
+            该链接没有携带视频信息，可能是刷新或分享导致的。请从列表重新打开。
+          </span>
+          <button
+            type="button"
+            onClick={close}
+            style={{
+              alignSelf: "flex-end",
+              minHeight: 44,
+              minWidth: 44,
+              padding: "0 16px",
+              borderRadius: 8,
+              border: "1px solid var(--border)",
+              background: "var(--bg-surface)",
+              color: "var(--text-primary)",
+              cursor: "pointer",
+            }}
+          >
+            返回列表
+          </button>
+        </div>
+      </div>,
+      document.body
+    );
+  }
+
   return createPortal(
     isMobile ? (
       <Drawer.Root

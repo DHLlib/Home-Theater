@@ -1,0 +1,238 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, renderHook, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import DetailContent from "../DetailContent";
+import { queryKeys as actualQueryKeys } from "../../hooks/useVideos";
+import type { AggregatedVideo, SourceDetail } from "../../types";
+
+const mocks = vi.hoisted(() => ({
+  useDetailQuery: vi.fn(),
+  refetch: vi.fn(),
+  getDetail: vi.fn(),
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+}));
+
+vi.mock("../../hooks/useVideos", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../hooks/useVideos")>();
+  return { ...actual, useDetailQuery: mocks.useDetailQuery };
+});
+
+vi.mock("../../api/videos", () => ({
+  getDetail: mocks.getDetail,
+  getRecommendedVideos: vi.fn(),
+  getCrawlerStatus: vi.fn(),
+  listVideos: vi.fn(),
+  searchVideos: vi.fn(),
+}));
+
+vi.mock("../../api/settings", () => ({ getDownloadRoot: vi.fn() }));
+vi.mock("../../api/downloads", () => ({ createDownloadBatch: vi.fn() }));
+vi.mock("../../api/play", () => ({ getEpisodes: vi.fn() }));
+
+vi.mock("../../hooks/usePlaybackFeatures", () => ({
+  usePlaybackFeatures: () => ({ data: { media_analysis: true } }),
+}));
+
+vi.mock("../../hooks/useFavorites", () => ({
+  useFavorites: () => ({ isFavorite: () => false, toggleFavorite: vi.fn() }),
+}));
+
+vi.mock("../../hooks/usePlaySources", () => ({
+  usePlaySources: () => ({ data: { sources: [] } }),
+  useAutoMediaAnalysis: () => ({ analyzing: false }),
+  orderSourcesByQuality: (sources: SourceDetail[]) => sources,
+  mergeSourceQuality: (sources: unknown[]) => sources,
+  playSourceKey: (source: { site_id: number; original_id: string }) =>
+    `${source.site_id}:${source.original_id}`,
+}));
+
+vi.mock("../../utils/toast", () => ({
+  toastError: mocks.toastError,
+  toastSuccess: mocks.toastSuccess,
+}));
+
+vi.mock("../PosterImage", () => ({ default: () => <div data-testid="poster" /> }));
+vi.mock("../PosterEmpty", () => ({ default: () => <div /> }));
+vi.mock("../SourcePicker", () => ({ default: () => null }));
+vi.mock("../EpisodeList", () => ({ default: () => <div data-testid="episodes" /> }));
+vi.mock("../SourceBadges", () => ({ default: () => null }));
+
+const item: AggregatedVideo = {
+  id: 40242,
+  title: "007之八爪女 Octopussy",
+  year: null,
+  poster_url: null,
+  poster_urls: [],
+  sources: [{ site_id: 25, original_id: "130956", site_name: "🎬猫眼资源" }],
+};
+
+const sourceDetail: SourceDetail = {
+  site_id: 25,
+  site_name: "🎬猫眼资源",
+  original_id: "130956",
+  title: "007之八爪女 Octopussy",
+  year: null,
+  type_name: "动作片",
+  episodes: [{ ep_name: "正片", url: "https://example.com/a.m3u8", suffix: "ffm3u8", index: 0 }],
+};
+
+function queryState(overrides: Record<string, unknown>) {
+  return {
+    data: undefined,
+    isLoading: false,
+    isError: false,
+    error: null,
+    isFetching: false,
+    refetch: mocks.refetch,
+    ...overrides,
+  };
+}
+
+function renderDetail() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <DetailContent item={item} variant="modal" />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+describe("DetailContent 详情空态与失败态", () => {
+  beforeEach(() => {
+    mocks.useDetailQuery.mockReset();
+    mocks.refetch.mockReset();
+    mocks.getDetail.mockReset();
+  });
+
+  it("请求失败时显示失败文案与重试，并触发 refetch", async () => {
+    mocks.useDetailQuery.mockReturnValue(
+      queryState({ isError: true, error: new Error("Request timed out") })
+    );
+    renderDetail();
+
+    expect(screen.getByText("源信息加载失败")).toBeInTheDocument();
+    expect(screen.getByText("请求超时，资源站响应较慢")).toBeInTheDocument();
+    expect(screen.queryByText("暂无可用源信息")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("sources 为空但有 failed_sources 时列出来源站点与原因", () => {
+    mocks.useDetailQuery.mockReturnValue(
+      queryState({
+        data: {
+          title: item.title,
+          year: null,
+          sources: [],
+          failed_sources: [
+            { site_id: 25, site_name: "🎬猫眼资源", error: "timeout" },
+          ],
+        },
+      })
+    );
+    renderDetail();
+
+    expect(screen.getByText("源信息暂不可用")).toBeInTheDocument();
+    expect(screen.getByText(/🎬猫眼资源/)).toBeInTheDocument();
+    expect(screen.getByText(/请求超时/)).toBeInTheDocument();
+    expect(screen.queryByText("暂无可用源信息")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+  });
+
+  it("既无来源也无失败记录时才显示暂无可用源信息", () => {
+    mocks.useDetailQuery.mockReturnValue(
+      queryState({
+        data: { title: item.title, year: null, sources: [] },
+      })
+    );
+    renderDetail();
+
+    expect(screen.getByText("暂无可用源信息")).toBeInTheDocument();
+    expect(screen.queryByText("源信息加载失败")).not.toBeInTheDocument();
+    expect(screen.queryByText("源信息暂不可用")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试" })).not.toBeInTheDocument();
+  });
+
+  it("有来源时不显示错误态，并保留来源与集数", () => {
+    mocks.useDetailQuery.mockReturnValue(
+      queryState({
+        data: {
+          title: item.title,
+          year: null,
+          system_category: "动作片",
+          sources: [sourceDetail],
+        },
+      })
+    );
+    renderDetail();
+
+    expect(screen.getByText(/🎬猫眼资源/)).toBeInTheDocument();
+    expect(screen.getByText("1 集")).toBeInTheDocument();
+    expect(screen.queryByText("源信息加载失败")).not.toBeInTheDocument();
+    expect(screen.queryByText("暂无可用源信息")).not.toBeInTheDocument();
+  });
+
+  it("部分来源失败时在正常来源上方给出提示", () => {
+    mocks.useDetailQuery.mockReturnValue(
+      queryState({
+        data: {
+          title: item.title,
+          year: null,
+          sources: [sourceDetail],
+          failed_sources: [
+            { site_id: 3, site_name: "牛牛资源", error: "empty detail response" },
+          ],
+        },
+      })
+    );
+    renderDetail();
+
+    expect(screen.getByText("部分来源加载失败")).toBeInTheDocument();
+    expect(screen.getByText(/牛牛资源/)).toBeInTheDocument();
+    expect(screen.getByText(/资源站返回空详情/)).toBeInTheDocument();
+    expect(screen.getByText(/🎬猫眼资源/)).toBeInTheDocument();
+  });
+});
+
+describe("useDetailQuery 请求条件与缓存键", () => {
+  it("sources 为空时仍按 title 发起请求", async () => {
+    const actual = await vi.importActual<typeof import("../../hooks/useVideos")>(
+      "../../hooks/useVideos"
+    );
+    mocks.getDetail.mockResolvedValue({ title: "007之八爪女 Octopussy", year: null, sources: [] });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    renderHook(
+      () => actual.useDetailQuery("007之八爪女 Octopussy", null, []),
+      { wrapper }
+    );
+
+    await waitFor(() => expect(mocks.getDetail).toHaveBeenCalledTimes(1));
+    expect(mocks.getDetail).toHaveBeenCalledWith({
+      title: "007之八爪女 Octopussy",
+      year: null,
+      sources: [],
+    });
+  });
+
+  it("queryKey 按来源指纹区分，避免复用错误状态", () => {
+    const first = actualQueryKeys.detail("t", null, "1:a|25:b");
+    const second = actualQueryKeys.detail("t", null, "1:a");
+    expect(first).not.toEqual(second);
+    expect(first[3]).toBe("1:a|25:b");
+  });
+});

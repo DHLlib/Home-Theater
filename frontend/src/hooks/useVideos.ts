@@ -14,7 +14,7 @@ import {
   searchVideos,
 } from "../api/videos";
 import { queryClient } from "../lib/queryClient";
-import type { AggregatedVideo, SourceRef } from "../types";
+import type { AggregatedVideo, DetailResponse, SourceRef } from "../types";
 
 /* 无限分页内存封顶：超过该数量后裁剪最旧页面，防止 JS 堆无限增长 */
 const MAX_INFINITE_ITEMS = 1000;
@@ -29,8 +29,8 @@ export const queryKeys = {
   videosInfinite: (filters: { category?: string | null; wd?: string; sort?: string }) =>
     ["videos", "infinite", filters] as const,
   search: (wd: string) => ["videos", "search", wd] as const,
-  detail: (title: string, year?: number | null) =>
-    ["detail", title, year ?? "null"] as const,
+  detail: (title: string, year?: number | null, sourceFingerprint = "") =>
+    ["detail", title, year ?? "null", sourceFingerprint] as const,
 };
 
 export function useSitesQuery() {
@@ -206,16 +206,40 @@ export function useSearchVideosQuery(wd: string) {
   });
 }
 
+/** 详情接口返回的失败来源（后端 FailedSource；types.ts 尚未收录）。 */
+export interface DetailFailedSource {
+  site_id: number;
+  site_name?: string | null;
+  error?: string | null;
+}
+
+/** 详情查询结果：在 DetailResponse 基础上带上失败来源，供错误态展示。 */
+export interface DetailQueryResult extends DetailResponse {
+  failed_sources?: DetailFailedSource[];
+}
+
+/** 来源稳定指纹：排序后拼接，避免同 title/year 不同来源复用同一份错误状态。 */
+function sourceFingerprint(sources: SourceRef[]): string {
+  return sources
+    .map((source) => `${source.site_id}:${source.original_id}`)
+    .sort()
+    .join("|");
+}
+
 export function useDetailQuery(
   title: string,
   year: number | null | undefined,
   sources: SourceRef[]
 ) {
-  return useQuery({
-    queryKey: queryKeys.detail(title, year),
+  const fingerprint = sourceFingerprint(sources);
+  return useQuery<DetailQueryResult>({
+    queryKey: queryKeys.detail(title, year, fingerprint),
     queryFn: () => getDetail({ title, year, sources }),
-    enabled: title.length > 0 && sources.length > 0,
-    // 详情失败时不再自动重试：一次 15 秒超时已经够久，重试只会叠出多个 toast
+    // 只要标题存在就请求：后端在 sources 为空时会按 title+year 回退 VideoCache，
+    // 不再因为卡片来源缺失把详情判成“没有源”。
+    enabled: title.trim().length > 0,
+    // 详情失败时不再自动重试：一次 15 秒超时已经够久，重试只会叠出多个 toast。
+    // 手动重试由组件调用返回的 refetch。
     retry: false,
   });
 }

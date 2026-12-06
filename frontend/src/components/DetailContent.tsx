@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
 import { getDownloadRoot } from "../api/settings";
@@ -53,6 +53,89 @@ export function cleanIntro(raw: string | null | undefined): string {
   return el.value.replace(/\s+/g, " ").trim();
 }
 
+/** 详情请求错误的可读文案：绝不把对象直接渲染到页面。 */
+export function describeDetailError(error: unknown): string {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  const text = raw.trim();
+  if (!text) return "未知错误";
+  const lower = text.toLowerCase();
+  if (
+    lower.includes("timeout") ||
+    lower.includes("timed out") ||
+    text.includes("超时")
+  ) {
+    return "请求超时，资源站响应较慢";
+  }
+  if (lower.includes("abort")) return "请求已取消";
+  if (
+    lower.includes("failed to fetch") ||
+    lower.includes("networkerror") ||
+    lower.includes("network") ||
+    text.includes("无法连接")
+  ) {
+    return "网络连接失败，请检查后端服务";
+  }
+  return text.length > 120 ? `${text.slice(0, 120)}…` : text;
+}
+
+/** 单个来源失败原因（后端 FailedSource.error）→ 可读中文。 */
+export function describeSourceError(raw: string | null | undefined): string {
+  const text = (raw ?? "").trim();
+  if (!text) return "原因未知";
+  const lower = text.toLowerCase();
+  if (lower.includes("timeout") || text.includes("超时")) return "请求超时";
+  if (lower.includes("empty detail")) return "资源站返回空详情";
+  if (lower.includes("parse error")) return "播放地址解析失败";
+  if (lower.includes("site not found")) return "站点不存在";
+  if (
+    lower.includes("connect") ||
+    lower.includes("network") ||
+    lower.includes("failed to fetch")
+  ) {
+    return "站点连接失败";
+  }
+  return text.length > 80 ? `${text.slice(0, 80)}…` : text;
+}
+
+const sourceStateStyle: CSSProperties = {
+  marginTop: 16,
+  padding: "12px 14px",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: 8,
+  border: "1px solid var(--border)",
+  borderRadius: 12,
+  background: "var(--bg-surface)",
+  color: "var(--text-secondary)",
+  fontSize: 13,
+};
+
+const sourceStateTitleStyle: CSSProperties = {
+  color: "var(--text-primary)",
+  fontSize: 14,
+  fontWeight: 600,
+};
+
+const failedListStyle: CSSProperties = {
+  margin: 0,
+  paddingLeft: 18,
+  display: "flex",
+  flexDirection: "column",
+  gap: 4,
+};
+
+const retryButtonStyle: CSSProperties = {
+  minHeight: 44,
+  minWidth: 88,
+  touchAction: "manipulation",
+};
+
 export interface DetailContentProps {
   item: AggregatedVideo;
   variant?: DetailVariant;
@@ -82,12 +165,16 @@ export default function DetailContent({
     };
   }, []);
 
-  const { data: detailResp, isLoading } = useDetailQuery(
-    item.title,
-    item.year,
-    item.sources
-  );
+  const {
+    data: detailResp,
+    isLoading,
+    isError,
+    error,
+    isFetching,
+    refetch,
+  } = useDetailQuery(item.title, item.year, item.sources);
   const detail = detailResp?.sources ?? [];
+  const failedSources = detailResp?.failed_sources ?? [];
   const systemCategory = detailResp?.system_category ?? null;
   const { data: playSourceResponse } = usePlaySources(item.title, item.year);
   const { data: playbackFeatures } = usePlaybackFeatures();
@@ -478,17 +565,70 @@ export default function DetailContent({
             </div>
           )}
 
-          {!isLoading && detail.length === 0 && (
+          {!isLoading && detail.length === 0 && isError && (
             <div
-              style={{
-                marginTop: 16,
-                color: "var(--text-secondary)",
-                fontSize: 13,
-              }}
+              className="dc-source-state"
+              role="alert"
+              style={sourceStateStyle}
             >
-              暂无可用源信息
+              <div style={sourceStateTitleStyle}>源信息加载失败</div>
+              <div>{describeDetailError(error)}</div>
+              <button
+                type="button"
+                className="dc-btn"
+                style={retryButtonStyle}
+                onClick={() => void refetch()}
+                disabled={isFetching}
+              >
+                {isFetching ? "重试中…" : "重试"}
+              </button>
             </div>
           )}
+
+          {!isLoading &&
+            detail.length === 0 &&
+            !isError &&
+            failedSources.length > 0 && (
+              <div
+                className="dc-source-state"
+                role="status"
+                style={sourceStateStyle}
+              >
+                <div style={sourceStateTitleStyle}>源信息暂不可用</div>
+                <ul style={failedListStyle}>
+                  {failedSources.map((failed, index) => (
+                    <li key={`${failed.site_id}-${index}`}>
+                      {failed.site_name || `站点 #${failed.site_id}`} ·{" "}
+                      {describeSourceError(failed.error)}
+                    </li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  className="dc-btn"
+                  style={retryButtonStyle}
+                  onClick={() => void refetch()}
+                  disabled={isFetching}
+                >
+                  {isFetching ? "重试中…" : "重试"}
+                </button>
+              </div>
+            )}
+
+          {!isLoading &&
+            detail.length === 0 &&
+            !isError &&
+            failedSources.length === 0 && (
+              <div
+                style={{
+                  marginTop: 16,
+                  color: "var(--text-secondary)",
+                  fontSize: 13,
+                }}
+              >
+                暂无可用源信息
+              </div>
+            )}
         </motion.div>
       </div>
 
@@ -504,6 +644,33 @@ export default function DetailContent({
           }}
         >
           {actionBar}
+        </div>
+      )}
+
+      {!isLoading && detail.length > 0 && failedSources.length > 0 && (
+        <div
+          className="dc-source-partial"
+          role="status"
+          style={{ ...sourceStateStyle, marginTop: 12 }}
+        >
+          <div style={sourceStateTitleStyle}>部分来源加载失败</div>
+          <ul style={failedListStyle}>
+            {failedSources.map((failed, index) => (
+              <li key={`${failed.site_id}-${index}`}>
+                {failed.site_name || `站点 #${failed.site_id}`} ·{" "}
+                {describeSourceError(failed.error)}
+              </li>
+            ))}
+          </ul>
+          <button
+            type="button"
+            className="dc-btn"
+            style={retryButtonStyle}
+            onClick={() => void refetch()}
+            disabled={isFetching}
+          >
+            {isFetching ? "重试中…" : "重试"}
+          </button>
         </div>
       )}
 

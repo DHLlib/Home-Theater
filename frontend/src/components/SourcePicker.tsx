@@ -30,7 +30,9 @@ export default function SourcePicker(props: SourcePickerProps) {
 
   const sourceList = (
     <ul className="sp-list">
-      {sources.length === 0 && <li className="sp-empty">无可用源</li>}
+      {sources.length === 0 && (
+        <li className="sp-empty">来源信息未加载或暂无来源，请关闭后重试</li>
+      )}
       {sources.map((s) => {
         const key = `${s.site_id}-${s.original_id}`;
         const subtitle = formatSubtitle?.(s);
