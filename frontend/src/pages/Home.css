@@ -17,17 +17,6 @@
   border: 0;
 }
 
-/* === 分类胶囊（首页顶部） === */
-.home-cats {
-  margin: 6px 0 18px;
-}
-
-@media (max-width: 767px) {
-  .home-cats {
-    margin: 4px 0 14px;
-  }
-}
-
 /* === 推荐横条 === */
 .spot-row {
   margin: 4px 0 32px;

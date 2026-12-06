@@ -98,8 +98,9 @@ describe("Home category sections", () => {
 
     expect(await screen.findByRole("heading", { name: "电影" })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "测试电影 (2026)" })).toBeInTheDocument();
-    expect(screen.getByRole("navigation", { name: "首页分类" })).toBeInTheDocument();
-    expect(document.querySelector(".category-bar")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "首页分类" })
+    ).not.toBeInTheDocument();
     expect(screen.queryByText("全部视频")).not.toBeInTheDocument();
     expect(requestedUrls().some((url) => url.includes("/api/videos/home-sections"))).toBe(true);
     expect(requestedUrls().some((url) => url.includes("/api/videos/recommended"))).toBe(false);
@@ -112,8 +113,9 @@ describe("Home category sections", () => {
     fireEvent.click(await screen.findByRole("button", { name: "查看全部电影" }));
 
     expect(await screen.findByRole("group", { name: "排序方式" })).toBeInTheDocument();
-    expect(document.querySelector(".category-bar")).toBeInTheDocument();
-    expect(screen.queryByRole("navigation", { name: "首页分类" })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("navigation", { name: "首页分类" })
+    ).not.toBeInTheDocument();
     await waitFor(() => {
       const listUrl = requestedUrls().find((url) => url.includes("/api/videos?"));
       expect(listUrl).toContain("category=%E7%94%B5%E5%BD%B1");

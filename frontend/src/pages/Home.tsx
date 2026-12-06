@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import CategoryBar from "../components/CategoryBar";
 import HomeCategorySections from "../components/HomeCategorySections";
 import { useSystemCategoriesQuery } from "../hooks/useCategories";
 import VideoCard from "../components/VideoCard";
@@ -243,23 +242,6 @@ export default function Home() {
       {/* ===== 移动端顶部搜索栏 + 分类 ===== */}
       {isMobile && <MobileSearchBar />}
 
-      {!isDefaultView && (
-        <div className="home-cats">
-          <CategoryBar
-            activeCategory={activeCategory}
-            onSelect={(cat) => {
-              const next = new URLSearchParams(searchParams);
-              if (cat) {
-                next.set("category", cat);
-              } else {
-                next.delete("category");
-              }
-              setSearchParams(next, { replace: true });
-            }}
-          />
-        </div>
-      )}
-
       {/* ===== 加载骨架屏 ===== */}
       {!isDefaultView && isLoading && (
         <div className="home-loading">
@@ -337,7 +319,6 @@ export default function Home() {
         ) : (
           <HomeCategorySections
             sections={homeSections}
-            categories={categoriesTree}
             isLoading={homeSectionsLoading}
             isError={homeSectionsError}
             onRetry={handleSectionsRetry}

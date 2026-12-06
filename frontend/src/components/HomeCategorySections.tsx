@@ -1,18 +1,9 @@
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
-import type { AggregatedVideo, HomeSection, SystemCategoryTreeItem } from "../types";
+import { useId, useMemo, type ReactNode } from "react";
+import type { AggregatedVideo, HomeSection } from "../types";
 import "./HomeCategorySections.css";
 
 export interface HomeCategorySectionsProps {
   sections: HomeSection[];
-  categories?: SystemCategoryTreeItem[];
   isLoading: boolean;
   isError: boolean;
   onRetry: () => void;
@@ -34,7 +25,6 @@ function itemKey(item: AggregatedVideo, index: number): string {
 
 function HomeCategorySections({
   sections,
-  categories = [],
   isLoading,
   isError,
   onRetry,
@@ -42,88 +32,11 @@ function HomeCategorySections({
   renderItem,
   priorityCount = 4,
 }: HomeCategorySectionsProps) {
-  const instanceId = useId().replace(/:/g, "");
-  const rootId = `${instanceId}-home-sections`;
-  const rootRef = useRef<HTMLDivElement>(null);
-  const navRef = useRef<HTMLElement>(null);
-  const sectionRefs = useRef<Array<HTMLElement | null>>([]);
-  const [activeCategory, setActiveCategory] = useState<string | null>(null);
+  const rootId = `${useId().replace(/:/g, "")}-home-sections`;
   const visibleSections = useMemo(
     () => sections.filter((section) => section.items.length > 0),
     [sections]
   );
-  // 首页分类栏同时展示「0 内容」的启用大类：弱化显示，点击进入分类页空态。
-  const navCategories = useMemo(() => {
-    const names = categories
-      .filter((category) => category.enabled !== false)
-      .map((category) => category.name);
-    for (const section of visibleSections) {
-      if (!names.includes(section.category)) names.push(section.category);
-    }
-    return names;
-  }, [categories, visibleSections]);
-
-  useEffect(() => {
-    if (visibleSections.length === 0) return;
-
-    const updateActiveSection = () => {
-      const nav = navRef.current;
-      const root = rootRef.current;
-      if (!nav || !root) return;
-
-      const parsedOffset = Number.parseFloat(window.getComputedStyle(nav).top);
-      const navOffset = Number.isFinite(parsedOffset) ? parsedOffset : 64;
-      const threshold = navOffset + nav.getBoundingClientRect().height + 24;
-
-      if (window.scrollY <= 0 || root.getBoundingClientRect().top > threshold) {
-        setActiveCategory(null);
-        return;
-      }
-
-      let nextCategory: string | null = null;
-      sectionRefs.current.forEach((section, index) => {
-        if (section && section.getBoundingClientRect().top <= threshold) {
-          nextCategory = visibleSections[index]?.category ?? nextCategory;
-        }
-      });
-      setActiveCategory(nextCategory);
-    };
-
-    updateActiveSection();
-    window.addEventListener("scroll", updateActiveSection, { passive: true });
-    window.addEventListener("resize", updateActiveSection);
-    return () => {
-      window.removeEventListener("scroll", updateActiveSection);
-      window.removeEventListener("resize", updateActiveSection);
-    };
-  }, [visibleSections]);
-
-  useEffect(() => {
-    if (
-      activeCategory &&
-      !visibleSections.some((section) => section.category === activeCategory)
-    ) {
-      setActiveCategory(null);
-    }
-  }, [activeCategory, visibleSections]);
-
-  const scrollTo = (
-    event: MouseEvent<HTMLAnchorElement>,
-    targetId: string,
-    category: string | null
-  ) => {
-    event.preventDefault();
-    setActiveCategory(category);
-    const target = document.getElementById(targetId);
-    if (!target || typeof target.scrollIntoView !== "function") return;
-    const reduceMotion = window.matchMedia(
-      "(prefers-reduced-motion: reduce)"
-    ).matches;
-    target.scrollIntoView({
-      behavior: reduceMotion ? "auto" : "smooth",
-      block: "start",
-    });
-  };
 
   if (isLoading && visibleSections.length === 0) {
     return (
@@ -159,49 +72,7 @@ function HomeCategorySections({
   }
 
   return (
-    <div className="home-category-sections" id={rootId} ref={rootRef}>
-      <nav className="home-category-sections__nav" aria-label="首页分类" ref={navRef}>
-        <a
-          className="home-category-sections__anchor"
-          href={`#${rootId}`}
-          aria-current={activeCategory === null ? "location" : undefined}
-          onClick={(event) => scrollTo(event, rootId, null)}
-        >
-          全部
-        </a>
-        {navCategories.map((category) => {
-          const section = visibleSections.find((item) => item.category === category);
-          const index = section ? visibleSections.indexOf(section) : -1;
-          const sectionId = `${instanceId}-home-section-${index}`;
-          if (!section) {
-            return (
-              <button
-                type="button"
-                className="home-category-sections__anchor home-category-sections__anchor--empty"
-                key={category}
-                title={`${category}暂无内容，进入分类页`}
-                onClick={() => onViewAll(category)}
-              >
-                {category}
-              </button>
-            );
-          }
-          return (
-            <a
-              className="home-category-sections__anchor"
-              href={`#${sectionId}`}
-              aria-current={
-                activeCategory === section.category ? "location" : undefined
-              }
-              key={section.category}
-              onClick={(event) => scrollTo(event, sectionId, section.category)}
-            >
-              {section.category}
-            </a>
-          );
-        })}
-      </nav>
-
+    <div className="home-category-sections" id={rootId}>
       <div className="home-category-sections__content">
         {visibleSections.length === 0 && (
           <div className="home-category-sections__status">
@@ -209,7 +80,7 @@ function HomeCategorySections({
           </div>
         )}
         {visibleSections.map((section, index) => {
-          const sectionId = `${instanceId}-home-section-${index}`;
+          const sectionId = `${rootId}-section-${index}`;
           const headingId = `${sectionId}-heading`;
           return (
             <section
@@ -217,9 +88,6 @@ function HomeCategorySections({
               id={sectionId}
               aria-labelledby={headingId}
               key={section.category}
-              ref={(node) => {
-                sectionRefs.current[index] = node;
-              }}
             >
               <div className="home-category-sections__header">
                 <div className="home-category-sections__heading-group">

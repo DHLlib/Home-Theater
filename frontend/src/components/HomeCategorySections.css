@@ -1,89 +1,14 @@
 .home-category-sections {
-  --home-category-nav-height: 53px;
   width: 100%;
   min-width: 0;
   scroll-margin-top: calc(var(--home-category-nav-offset, var(--top-nav-height, 62px)) + 12px);
-}
-
-.home-category-sections__nav {
-  position: sticky;
-  top: var(--home-category-nav-offset, var(--top-nav-height, 62px));
-  z-index: var(--z-sticky);
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  min-height: var(--home-category-nav-height);
-  margin-bottom: 4px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg);
-  scrollbar-width: none;
-  white-space: nowrap;
-}
-
-.home-category-sections__nav::-webkit-scrollbar {
-  display: none;
-}
-
-.home-category-sections__anchor {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  min-height: 48px;
-  /* 命中区域 ≥ 44×44（DESIGN.md §8.1）；两字标签本体只有约 30 宽，靠 min-width 补足 */
-  min-width: var(--touch-target);
-  padding: 0 1px;
-  color: var(--text-secondary);
-  font-size: 14px;
-  font-weight: 500;
-  text-decoration: none;
-  transition: color var(--transition-fast);
-}
-
-.home-category-sections__anchor::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: -1px;
-  left: 0;
-  height: 2px;
-  background: var(--primary);
-  transform: scaleX(0);
-  transform-origin: left;
-  transition: transform var(--transition-base);
-}
-
-.home-category-sections__anchor:hover {
-  color: var(--text-primary);
-}
-
-.home-category-sections__anchor[aria-current="location"] {
-  color: var(--primary);
-  font-weight: 600;
-}
-
-.home-category-sections__anchor[aria-current="location"]::after {
-  transform: scaleX(1);
-}
-
-.home-category-sections__anchor--empty {
-  border: 0;
-  background: transparent;
-  color: var(--text-muted);
-  font-weight: 400;
-  cursor: pointer;
-}
-.home-category-sections__anchor--empty:hover {
-  color: var(--text-secondary);
 }
 
 .home-category-sections__section {
   min-width: 0;
   padding: 24px 0 30px;
   scroll-margin-top: calc(
-    var(--home-category-nav-offset, var(--top-nav-height, 62px)) + var(--home-category-nav-height) + 12px
+    var(--home-category-nav-offset, var(--top-nav-height, 62px)) + 12px
   );
 }
 
@@ -229,10 +154,6 @@
 }
 
 @media (max-width: 767px) {
-  .home-category-sections__nav {
-    gap: 20px;
-  }
-
   .home-category-sections__section {
     padding: 20px 0 24px;
   }
@@ -259,8 +180,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .home-category-sections__anchor,
-  .home-category-sections__anchor::after,
   .home-category-sections__view-all {
     transition: none;
   }

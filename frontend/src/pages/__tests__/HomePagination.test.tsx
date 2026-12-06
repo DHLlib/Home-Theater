@@ -37,10 +37,6 @@ vi.mock("../../hooks/useScrollRestoration", () => ({
   useScrollRestoration: mocks.useScrollRestoration,
 }));
 
-vi.mock("../../components/CategoryBar", () => ({
-  default: () => <div data-testid="category-bar" />,
-}));
-
 vi.mock("../../components/HomeCategorySections", () => ({
   default: () => <div data-testid="home-category-sections" />,
 }));

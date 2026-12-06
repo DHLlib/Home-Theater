@@ -41,6 +41,8 @@
   --primary-hover: #6ee7a0;
   --primary-dim: rgba(74, 222, 128, 0.12);
   --primary-ink: #04160b;
+  /* 亮绿底上的文字：两套主题都必须是深色，白字对比度不足 */
+  --on-primary: #04160b;
 
   /* === 功能色 === */
   --danger: #f87171;
@@ -171,6 +173,7 @@
   --primary-hover: #15803d;
   --primary-dim: rgba(22, 163, 74, 0.12);
   --primary-ink: #ffffff;
+  --on-primary: #04160b;
 
   --danger: #dc2626;
   --danger-dim: rgba(220, 38, 38, 0.1);
@@ -539,16 +542,17 @@ textarea,
   padding-bottom: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom));
 }
 
-/* === 导航（顶栏：品牌 + 主链接 + 搜索） === */
+/* === 导航（顶栏：品牌 + 分类 + 搜索 + 操作） === */
 nav.top-nav {
   position: sticky;
   top: 0;
   z-index: var(--z-nav);
   display: flex;
   align-items: center;
-  gap: 24px;
+  justify-content: space-between;
+  gap: 20px;
   min-height: var(--top-nav-height);
-  padding: env(safe-area-inset-top) 24px 0;
+  padding: env(safe-area-inset-top) 20px 0;
   background: var(--bg);
   border-bottom: 1px solid var(--border);
   transition: transform var(--transition-base);
@@ -569,23 +573,51 @@ nav.top-nav.hidden + main {
 .nav-brand {
   display: inline-flex;
   align-items: center;
+  gap: 10px;
   min-height: var(--touch-target);
-  font-family: 'Cinzel', 'Noto Sans SC', serif;
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
+  text-decoration: none;
+  flex-shrink: 0;
+  transition: opacity var(--transition-fast);
+}
+
+@media (hover: hover) {
+  .nav-brand:hover {
+    opacity: 0.86;
+  }
+}
+
+.nav-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--primary);
+  color: var(--on-primary);
+  flex-shrink: 0;
+}
+
+.nav-brand-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
   color: var(--text-primary);
   text-transform: uppercase;
-  text-decoration: none;
   white-space: nowrap;
-  flex-shrink: 0;
-  transition: color var(--transition-fast);
+}
+
+.nav-brand-accent {
+  color: var(--primary);
 }
 
 .top-nav-left {
   display: flex;
   align-items: center;
-  gap: 26px;
+  gap: 18px;
   min-width: 0;
 }
 
@@ -598,14 +630,18 @@ nav.top-nav.hidden + main {
 .nav-link {
   display: inline-flex;
   align-items: center;
-  min-height: var(--touch-target);
-  padding: 7px 12px;
+  min-height: 36px;
+  padding: 7px 11px;
+  border: 0;
   border-radius: var(--radius-pill);
+  background: transparent;
+  font-family: inherit;
   font-size: 13.5px;
   font-weight: 500;
   color: var(--text-secondary);
   text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
   transition: color var(--transition-fast), background var(--transition-fast);
 }
 
@@ -616,48 +652,95 @@ nav.top-nav.hidden + main {
   }
 }
 
-.nav-link.is-active {
-  color: var(--text-primary);
-  background: var(--bg-surface);
+.nav-link.is-active,
+.nav-link.is-active:hover {
+  color: var(--on-primary);
+  background: var(--primary);
 }
 
-.nav-menu-btn {
-  display: inline-flex;
+/* 分类导航：父类点击筛选，悬停展开子类 */
+.nav-categories {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  width: var(--touch-target);
-  height: var(--touch-target);
-  border-radius: var(--radius-sm);
+  gap: 2px;
+}
+
+.nav-category {
+  position: relative;
+}
+
+.nav-category-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 184px;
+  padding: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  background: var(--bg-elevated);
   border: 1px solid var(--border);
-  background: transparent;
+  border-radius: var(--card-radius);
+  box-shadow: 0 18px 40px -20px rgba(0, 0, 0, 0.65);
+  z-index: var(--z-dropdown);
+}
+
+.nav-category-item {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
   color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
   cursor: pointer;
   transition: color var(--transition-fast), border-color var(--transition-fast);
 }
 
-@media (hover: hover) {
-  .nav-menu-btn:hover {
-    color: var(--text-primary);
-    border-color: var(--border-hover);
-  }
+.nav-category-item:hover {
+  color: var(--text-primary);
+  border-color: var(--border-hover);
 }
 
+.nav-category-item.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+}
+
+.nav-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+/* 搜索：顶栏里最需要手感的控件，hover 提亮、聚焦给绿环，有内容时让出键帽位 */
 .nav-search {
-  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  height: var(--touch-target);
-  padding: 0 12px;
-  width: clamp(180px, 26vw, 320px);
+  height: 40px;
+  padding: 0 8px 0 13px;
+  width: clamp(210px, 22vw, 300px);
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--bg-elevated);
-  transition: border-color var(--transition-fast);
+  transition: border-color var(--transition-fast),
+    background var(--transition-fast);
+}
+
+@media (hover: hover) {
+  .nav-search:hover {
+    border-color: var(--border-hover);
+    background: var(--bg-surface);
+  }
 }
 
 .nav-search:focus-within {
-  border-color: var(--border-bright);
+  border-color: var(--primary);
+  background: var(--bg-surface);
   /* 内层 input 的 outline 被清掉，焦点环必须由包裹元素提供，否则键盘用户看不到焦点 */
   outline: 2px solid var(--primary);
   outline-offset: 2px;
@@ -666,6 +749,11 @@ nav.top-nav.hidden + main {
 .nav-search-icon {
   display: flex;
   color: var(--text-muted);
+  transition: color var(--transition-fast);
+}
+
+.nav-search:focus-within .nav-search-icon {
+  color: var(--primary);
 }
 
 .nav-search-input {
@@ -675,7 +763,7 @@ nav.top-nav.hidden + main {
   background: transparent;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   outline: none;
 }
 
@@ -687,57 +775,124 @@ nav.top-nav.hidden + main {
   display: none;
 }
 
+.nav-search-kbd {
+  flex-shrink: 0;
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1.2;
+  letter-spacing: 0.04em;
+}
+
+.nav-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.nav-search-clear:hover {
+  background: var(--border);
+  color: var(--text-primary);
+}
+
 .top-nav-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .nav-icon-btn {
-  width: var(--touch-target);
-  height: var(--touch-target);
+  width: 38px;
+  height: 38px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: color var(--transition-fast), border-color var(--transition-fast);
+  transition: color var(--transition-fast), border-color var(--transition-fast),
+    background var(--transition-fast);
 }
 
 .nav-icon-btn:hover {
   color: var(--text-primary);
-  border-color: var(--border-hover);
+  border-color: var(--border);
+  background: var(--bg-surface);
 }
 
-/* 平板宽度：品牌 + 六个链接 + 搜索 + 主题必须放得下一行，否则搜索框会压住链接 */
-@media (max-width: 1100px) {
+.nav-icon-btn.is-active {
+  color: var(--text-primary);
+  border-color: var(--border);
+  background: var(--bg-surface);
+}
+
+.nav-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-left: 2px;
+  border: 1.5px solid var(--primary);
+  border-radius: 50%;
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+/* 平板宽度：收紧间距，保留全部分类与操作入口 */
+@media (max-width: 1280px) {
   nav.top-nav {
-    gap: 14px;
+    gap: 12px;
     padding-left: 16px;
     padding-right: 16px;
   }
   .top-nav-left {
-    gap: 14px;
-  }
-  .nav-brand {
-    font-size: 14px;
-    letter-spacing: 0.12em;
+    gap: 12px;
   }
   .nav-link {
     padding: 6px 9px;
     font-size: 13px;
   }
   .nav-search {
-    width: clamp(150px, 22vw, 220px);
+    width: clamp(170px, 19vw, 220px);
+  }
+  .nav-search-kbd {
+    display: none;
+  }
+  .nav-brand-name {
+    font-size: 15px;
   }
 }
 
-/* 顶部内嵌分类导航（保留兼容） */
-.category-bar--inline .category-bar-parents {
-  gap: 4px;
+@media (max-width: 1100px) {
+  .nav-brand-name {
+    display: none;
+  }
+  .nav-link {
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
+  .nav-search {
+    width: clamp(150px, 17vw, 190px);
+  }
 }
 
 /* 设置页分段标签：选中态用表面色，不用白底 */
@@ -758,13 +913,6 @@ nav.top-nav.hidden + main {
   background: var(--bg-surface);
   border-color: var(--border);
   color: var(--text-primary);
-}
-
-.category-bar--inline .nav-link {
-  padding: 6px 12px;
-  font-size: 12px;
-  min-height: var(--touch-target);
-  letter-spacing: 0.03em;
 }
 
 /* === 全局导航抽屉 === */
@@ -1160,106 +1308,6 @@ textarea:focus {
 .sort-toggle.active {
   background: var(--bg-surface);
   color: var(--text-primary);
-}
-
-/* === 分类下拉框 === */
-.category-dropdown {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  min-width: min(280px, calc(100vw - 24px));
-  max-width: min(480px, calc(100vw - 24px));
-  padding: 12px 14px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: var(--card-radius);
-  z-index: var(--z-dropdown);
-  animation: dropdown-in var(--dur-fast) var(--ease-out);
-}
-
-@keyframes dropdown-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* === 分类标签 === */
-.category-bar-parents {
-  justify-content: flex-start;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-/* 分类标签：顶栏之外的第二套 nav-link 外观，全部收在这个作用域里，
-   不要再写顶层 .nav-link —— 它会连带改掉顶栏的胶囊样式。 */
-.category-bar .nav-link {
-  border-radius: 0;
-  padding: 8px 10px;
-  font-size: 13.5px;
-  color: var(--text-muted);
-  letter-spacing: 0.04em;
-  background: transparent;
-  border: none;
-  position: relative;
-}
-
-.category-bar .nav-link:hover {
-  background: transparent;
-  color: var(--text-primary);
-}
-
-/* 0 内容分类仍可点，但视觉上让位于有内容的分类 */
-.category-bar .nav-link.is-empty {
-  color: var(--text-muted);
-  opacity: 0.62;
-}
-
-.category-bar .nav-link.is-empty:hover {
-  color: var(--text-secondary);
-  opacity: 0.9;
-}
-
-.category-pill {
-  display: inline-flex;
-  align-items: center;
-  height: var(--control-height);
-  padding: 0 var(--control-padding-x);
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  color: var(--text-muted);
-  font-size: var(--control-font-size);
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  transition: all var(--transition-fast);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .category-pill:hover {
-    background: var(--bg-surface);
-    color: var(--text-secondary);
-  }
-}
-
-.category-pill.active {
-  background: var(--primary);
-  color: var(--primary-ink);
-  border-color: var(--primary);
-}
-
-.category-pill.is-empty {
-  opacity: 0.62;
-}
-
-.category-pill.is-empty:hover {
-  opacity: 0.9;
 }
 
 /* === 播放器布局（桌面端） === */
@@ -1817,90 +1865,6 @@ main {
   width: 100% !important;
   height: 100% !important;
   object-fit: contain !important;
-}
-
-/* === 分类搜索 === */
-.category-search {
-  position: relative;
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-}
-
-.category-search-toggle {
-  color: var(--text-muted) !important;
-  padding: 6px 8px !important;
-}
-
-.category-search-toggle:hover {
-  color: var(--text-primary) !important;
-}
-
-.category-search-pop {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 2px);
-  z-index: var(--z-dropdown, 50);
-  width: 240px;
-  padding: 8px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--card-radius);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
-}
-
-.category-search-input {
-  width: 100%;
-  height: var(--touch-target);
-  margin-bottom: 6px;
-  padding: 0 8px;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text-primary);
-  font-size: 13px;
-  outline: none;
-}
-
-.category-search-input:focus {
-  border-color: var(--border-hover);
-}
-
-.category-search-label {
-  padding: 4px 8px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.category-search-empty {
-  padding: 8px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.category-search-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  height: var(--touch-target);
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-primary);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.category-search-option:hover {
-  background: var(--bg-surface);
-}
-
-.category-search-parent {
-  font-size: 11px;
-  color: var(--text-muted);
 }
 
 /* === 清除失效资源：进度条 === */

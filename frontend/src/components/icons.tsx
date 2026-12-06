@@ -25,6 +25,17 @@ export function HomeIcon({ size = 20, className, style }: IconProps) {
   );
 }
 
+/** 品牌标记：场记板。只用于顶栏 logo 方块。 */
+export function ClapperIcon({ size = 20, className, style }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className={className} style={style} {...defaultProps}>
+      <rect x="3" y="10" width="18" height="11" rx="2" />
+      <path d="M3 10 5.2 4.4h13L21 10" />
+      <path d="m7.2 4.4 1.6 5.6M12 4.4l1.6 5.6M16.8 4.4l1.6 5.6" />
+    </svg>
+  );
+}
+
 export function SearchIcon({ size = 20, className, style }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" className={className} style={style} {...defaultProps}>
