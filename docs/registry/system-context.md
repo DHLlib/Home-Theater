@@ -39,9 +39,9 @@
 | 能力 | 关键实现 | 说明 |
 |---|---|---|
 | 手动分类挂载 | `services/category_links.py`, `api/category_settings.py` | 站点远程分类 → 小类；按站点唯一，一远程只挂一个小类，一小类可挂多个 |
-| 后端挂载队列 | `services/category_link_queue.py`, `category_link_jobs` | POST 只入队返回 202，单工作协程串行挂载/重算；前端轮询任务状态 |
+| 后端分类队列 | `services/category_link_queue.py`, `category_link_jobs` | 挂载/解绑只入队返回 202，单工作协程串行执行与重算；前端轮询任务状态 |
 | 远程分类快照 | `site_remote_categories` + `/api/category-settings/refresh` | 从 `ac=list` 拉取全部分类；爬虫用最新快照抓取，映射不影响抓取范围 |
-| 视频级分类 | `aggregated_videos.system_category` | 按来源挂载关系投票；NULL = 「未分类」；不再全量回填 |
+| 视频级分类 | `video_categories` + `aggregated_sources.remote_category_id` | 按整数远程分类 ID 投票；未分类 = 无投影行；只写实际变化的投影行 |
 | 分类删除 | `api/system_categories.py` | 解挂载 + 视频置 NULL + 删分类，不迁移、不重新投票 |
 | 出厂分类播种 | `main._init_default_categories` | 空库首次播种；`app_config.system_categories_seeded` 防删除后复活 |
 | 禁用站点隐藏内容 | `videos._hidden_video_filter` | 禁用站点从列表/搜索/分类计数中隐藏 |
@@ -111,9 +111,9 @@
 - `GET    /api/category-settings/overview` → 系统分类树（含 videos/remotes 计数）+ 汇总
 - `GET    /api/category-settings/remotes` → 远程分类快照（按站点、挂载状态、样例、stale）
 - `POST   /api/category-settings/links` → 批量挂载入队（立即返回 202 + job_id；后台串行执行）
-- `GET    /api/category-settings/jobs/{job_id}` → 挂载任务状态（queued/running/done/failed、affected_videos、error）
+- `GET    /api/category-settings/jobs/{job_id}` → 挂载/解绑任务状态（queued/running/done/failed、affected_videos、error）
 - `GET    /api/category-settings/queue` → 后端队列 queued/running 计数
-- `DELETE /api/category-settings/links` → 批量解除挂载（同步定向重算）
+- `DELETE /api/category-settings/links` → 批量解除挂载入队（立即返回 202 + job_id；后台串行执行）
 - `POST   /api/category-settings/refresh` → 重新拉取所有站点远程分类快照
 - `POST   /api/category-settings/sites/{site_id}/refresh` → 单站刷新
 
@@ -179,7 +179,7 @@
 |------|------|---------|
 | Site | `sites` | `name` UNIQUE，`enabled+sort` 索引 |
 | VideoCache | `video_cache` | `(site_id, original_id)` UNIQUE，`norm_title+year` 索引，`title` trgm GIN |
-| AggregatedVideoV3 | `aggregated_videos` | `(norm_title, COALESCE(year,-1))` UNIQUE（`uix_aggregated_videos_norm_year`），`system_category`，`latest_updated_at` 索引 |
+| AggregatedVideoV3 | `aggregated_videos` | `(norm_title, COALESCE(year,-1))` UNIQUE（`uix_aggregated_videos_norm_year`），`latest_updated_at` 索引；分类只在 `video_categories` |
 | AggregatedSource | `aggregated_sources` | `(aggregated_video_id, site_id)` UNIQUE，`type_name` 索引 |
 | RecommendedVideo | `recommended_videos` | 推荐数据，定期重建；默认首页不再展示 |
 | SystemCategory | `system_categories` | 名称 UNIQUE，父子层级 |
@@ -203,7 +203,7 @@
 1. **显式选源**：播放/下载前必须选来源，无默认选中。
 2. **聚合去重**：`normalize_title(title) + year`；排序用资源站 `source_updated_at`。
 3. **分类决策**：按来源的 `(site_id, remote_id)` 查挂载关系投票；未挂载来源不投票，平票按小类排序；不读取旧别名/站点例外。
-4. **未分类**：`system_category IS NULL`，前端用「未分类」伪分类筛选。
+4. **未分类**：不存在 `video_categories` 投影行，前端用「未分类」伪分类筛选。
 5. **禁用站点**：从列表/搜索/分类计数中隐藏（id 列表缓存 60s，>1 万回退子查询）。
 6. **缓存优先**：列表/搜索走聚合表；详情有缓存即返回，过期则后台刷新。
 7. **播放探测**：交互请求超时 4s、不重试；每来源 6s 硬超时；探测结果缓存 3 分钟。

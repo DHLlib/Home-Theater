@@ -414,10 +414,6 @@ db_models:
         type: Integer
         default: 1
         nullable: false
-      - name: system_category
-        type: String
-        nullable: true
-        description: 视频级系统分类（来源别名多数票）；NULL = 未分类
       - name: cached_at
         type: DateTime
         default: datetime.utcnow
@@ -426,10 +422,6 @@ db_models:
         fields: [latest_updated_at]
       - name: ix_aggregated_videos_year
         fields: [year]
-      - name: ix_aggregated_videos_category
-        fields: [system_category]
-      - name: ix_aggregated_videos_cat_updated
-        fields: [system_category, latest_updated_at DESC]
       - name: ix_aggregated_videos_title_trgm
         fields: [title]
         type: gin_trgm
@@ -464,6 +456,11 @@ db_models:
       - name: type_id
         type: Integer
         nullable: true
+      - name: remote_category_id
+        type: Integer
+        fk: site_remote_categories.id
+        nullable: true
+        description: 聚合写入时按站点与 type_id 直接维护；快照缺失时为 NULL
       - name: remarks
         type: String
         nullable: true
@@ -478,6 +475,8 @@ db_models:
         fields: [site_id]
       - name: ix_aggregated_sources_type_id
         fields: [site_id, type_id]
+      - name: ix_aggregated_sources_remote_category
+        fields: [remote_category_id, aggregated_video_id]
 
   - name: RecommendedVideo
     table: recommended_videos
@@ -618,6 +617,11 @@ db_models:
       - name: remote_name
         type: String
         nullable: true
+      - name: remote_category_id
+        type: Integer
+        fk: site_remote_categories.id
+        nullable: true
+        unique: true
       - name: system_category_id
         type: Integer
         fk: system_categories.id
@@ -630,15 +634,47 @@ db_models:
       - name: uix_site_category_link
         fields: [site_id, remote_id]
         unique: true
+      - name: uix_site_category_link_remote
+        fields: [remote_category_id]
+        unique: true
+      - name: ix_site_category_links_remote_category
+        fields: [remote_category_id]
       - name: ix_site_category_links_site
         fields: [site_id]
       - name: ix_site_category_links_category
         fields: [system_category_id]
 
+  - name: VideoCategory
+    table: video_categories
+    owner: backend
+    description: 视频分类唯一稀疏读模型；只有已分类视频有行，由聚合器与分类队列显式维护
+    fields:
+      - name: video_id
+        type: Integer
+        pk: true
+        fk: aggregated_videos.id
+      - name: category_id
+        type: Integer
+        fk: system_categories.id
+        nullable: false
+      - name: latest_updated_at
+        type: DateTime(timezone=True)
+        nullable: true
+      - name: updated_at
+        type: DateTime(timezone=True)
+        nullable: false
+    indexes:
+      - name: ix_video_categories_list
+        fields: [category_id, latest_updated_at, video_id]
+      - name: ix_video_categories_list_desc
+        fields: [category_id, latest_updated_at DESC, video_id DESC]
+      - name: ix_video_categories_updated
+        fields: [updated_at]
+
   - name: CategoryLinkJob
     table: category_link_jobs
     owner: backend
-    description: 分类挂载后端队列；HTTP 入队，单工作协程串行执行
+    description: 分类挂载/解绑后端队列；HTTP 入队，单工作协程串行执行，关系与投影及终态同事务提交
     fields:
       - name: id
         type: String(36)

@@ -32,7 +32,8 @@ Feature: AC-002 分类映射（手动挂载）
   Scenario: 解除挂载
     Given remote_id=6 已挂到「动作片」
     When DELETE /api/category-settings/links
-    Then 挂载关系删除，相关视频重算；无票数的视频变为未分类
+    Then 立即返回 202 与 job_id，后台删除挂载关系并定向重算
+    And 无票数的视频删除 video_categories 投影，变为未分类
 
   Scenario: 删除系统分类不迁移
     Given 「动作片」挂着远程分类并有 610 个视频
@@ -41,7 +42,7 @@ Feature: AC-002 分类映射（手动挂载）
     And 这 610 个视频直接变为未分类，不重新投票
     And 确认弹窗显示「610 个视频变为未分类」
 
-  Scenario: 挂载请求由后端队列异步执行
+  Scenario: 挂载与解绑请求由后端队列异步执行
     When 向 POST /api/category-settings/links 提交一批挂载
     Then 立即返回 202 与 job_id，不在 HTTP 请求里重算视频
     And 后台工作协程按顺序执行，用户可继续提交下一个小类
@@ -51,6 +52,12 @@ Feature: AC-002 分类映射（手动挂载）
     Given 第一个挂载任务仍在 queued/running
     When 用户切换到另一个小类并提交挂载
     Then 新请求同样立即入队，旧任务不会被阻塞或取消
+
+  Scenario: 挂载与解绑响应时间预算
+    Given 分类队列中已有运行任务
+    When 连续提交挂载与解绑请求
+    Then 每次请求都在 1 秒内返回 202 与 job_id
+    And 验收记录 p50、p95、max，后台排队与 worker 耗时单独列出
 
   Scenario: 新增小类即使 0 内容也可见
     When 在「电影」下新增小类「测试分类」

@@ -712,7 +712,7 @@ endpoints:
   - id: API-CATEGORY-SETTINGS-JOB
     path: /api/category-settings/jobs/{job_id}
     method: GET
-    summary: 查询分类挂载队列任务状态
+    summary: 查询分类挂载/解绑队列任务状态
     request_schema: null
     response_schema: null
     consumers: [AC-002]
@@ -720,7 +720,7 @@ endpoints:
   - id: API-CATEGORY-SETTINGS-QUEUE
     path: /api/category-settings/queue
     method: GET
-    summary: 后端分类挂载队列 queued/running 计数
+    summary: 后端分类挂载/解绑队列 queued/running 计数
     request_schema: null
     response_schema: null
     consumers: [AC-002]
@@ -728,11 +728,11 @@ endpoints:
   - id: API-CATEGORY-SETTINGS-LINKS-DELETE
     path: /api/category-settings/links
     method: DELETE
-    summary: 批量解除远程分类挂载
+    summary: 批量解除远程分类挂载（立即返回 202，由同一后端队列串行执行）
     request_schema: null
     response_schema: null
     consumers: [AC-002]
-    notes: 删除后只重算受影响视频，不做全量回填
+    notes: 只入队，不在 HTTP 请求里重算；后台只更新实际变化的 video_categories 投影行
 
   - id: API-CATEGORY-SETTINGS-REFRESH
     path: /api/category-settings/refresh

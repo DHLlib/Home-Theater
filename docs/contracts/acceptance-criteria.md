@@ -24,7 +24,11 @@
 
 **And** 历史 `category_aliases`、旧 `site_category_mappings`、`site_category_overrides`、`sites.categories` 在升级时一次性清空；之后不再自动匹配、不再全量回填
 
-**And** 挂载请求写入后端 `category_link_jobs` 队列并立即返回 202；单个工作协程按顺序执行，用户无需等待上一项完成即可继续提交；前端轮询任务状态
+**And** 挂载与解绑请求都写入后端 `category_link_jobs` 队列并立即返回 202；单个工作协程按顺序执行，用户无需等待上一项完成即可继续提交；前端轮询任务状态
+
+**And** 性能预算：每次挂载与解绑 HTTP 202 响应必须小于 1 秒，验收记录 p50 / p95 / max，不得用平均值掩盖单次超标；后台排队与 worker 执行耗时单独记录
+
+**And** 视频分类只存于 `video_categories` 稀疏投影，由 `aggregated_sources.remote_category_id` 与挂载关系投票生成；未分类 = 无投影行，不再保留 `aggregated_videos.system_category` 或同步触发器
 
 ---
 
