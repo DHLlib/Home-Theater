@@ -16,6 +16,7 @@ import ActionSheet, {
   type ActionSheetAction,
 } from "../components/ActionSheet";
 import CrawlLogs from "../components/ops/CrawlLogs";
+import EnrichmentPanel from "../components/ops/EnrichmentPanel";
 import OpsOverview from "../components/ops/OpsOverview";
 import OpsTabs, { type OpsView } from "../components/ops/OpsTabs";
 import SiteManifest from "../components/ops/SiteManifest";
@@ -56,6 +57,7 @@ import {
   probeSitesBatch,
 } from "../api/sites";
 import { getCrawlerStats } from "../api/videos";
+import { getEnrichmentStats } from "../api/system";
 import {
   MAINTENANCE_JOBS_KEY,
   MAINTENANCE_OVERVIEW_KEY,
@@ -162,6 +164,12 @@ export default function Ops() {
     queryKey: ["crawler-stats"],
     queryFn: getCrawlerStats,
     staleTime: 60_000,
+  });
+  const enrichmentQuery = useQuery({
+    queryKey: ["enrichment-stats"],
+    queryFn: getEnrichmentStats,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   });
 
   const sites = sitesQuery.data ?? [];
@@ -757,6 +765,12 @@ export default function Ops() {
               onShowDisabled={showDisabled}
               onShowTasks={showTasks}
               onCancel={askCancel}
+            />
+            <EnrichmentPanel
+              stats={enrichmentQuery.data}
+              loading={enrichmentQuery.isLoading}
+              error={enrichmentQuery.isError}
+              onRetry={() => void enrichmentQuery.refetch()}
             />
             {!statsQuery.isError && (
               <div className="ops-overview-trend">

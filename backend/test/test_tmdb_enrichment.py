@@ -1,0 +1,260 @@
+"""TMDB 后台补全：标题清洗、打分/接受规则、客户端行为。
+
+全部离线：客户端用 httpx.MockTransport，不依赖外网与密钥。
+"""
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import select
+
+from app.api import system as system_module
+from app.api.videos import detail as detail_module
+from app.db import get_db
+from app.models import VideoEnrichmentMiss, VideoExternalId, _utcnow
+from app.services.enrichment.client import TmdbAuthError, TmdbClient
+from app.services.enrichment.matcher import (
+    acceptance,
+    build_queries,
+    clean_title,
+    matches_alias,
+    normalize,
+    pick_best,
+    query_variants,
+    score_candidate,
+)
+from app.services.enrichment.service import maybe_enqueue
+
+
+def _candidate(title: str, release: str | None, query: str, query_year: int | None,
+               rank: int = 0, media_type: str = "movie"):
+    item = {"id": 1, "title": title}
+    if release:
+        item["release_date"] = release
+    return score_candidate(item, media_type, rank, normalize(query), query_year)
+
+
+def test_clean_title_strips_language_and_quality() -> None:
+    assert clean_title("狂飙[国语]") == "狂飙"
+    assert clean_title("奥本海默.HD中字") == "奥本海默"
+    assert clean_title("三体 第1集") == "三体"
+    assert clean_title("某某[影视解说]") == "某某"
+    assert clean_title("流浪地球：飞跃2020特别版") == "流浪地球：飞跃2020特别版"
+
+
+def test_query_variants_handles_season_and_region_prefix() -> None:
+    assert "真正的侦探" in query_variants("真正的侦探 第二季")
+    assert "我可能不会爱你" in query_variants("日版我可能不会爱你")
+    assert "东京男子图鉴" in query_variants("东京男子图鉴2019")
+
+
+def test_accept_exact_title_same_year() -> None:
+    candidate = _candidate("星际穿越", "2014-11-07", "星际穿越", 2014)
+    assert acceptance(candidate, 2014) == (True, False)
+
+
+def test_reject_same_title_with_distant_year() -> None:
+    candidate = _candidate("星际穿越", "2016-01-01", "星际穿越", 2019)
+    assert acceptance(candidate, 2019) == (False, False)
+
+
+def test_alias_path_requested_for_year_match_but_low_similarity() -> None:
+    candidate = _candidate("方形", "2017-08-25", "自由广场", 2017)
+    accepted, needs_alias = acceptance(candidate, 2017)
+    assert accepted is False and needs_alias is True
+
+
+def test_year_unknown_requires_near_exact_title() -> None:
+    good = _candidate("星际穿越", None, "星际穿越", None)
+    assert acceptance(good, None) == (True, False)
+    weak = _candidate("我们", "2019-03-22", "我们Noi", None)
+    assert acceptance(weak, None) == (False, False)
+
+
+def test_matches_alias_exact_and_fuzzy() -> None:
+    assert matches_alias(["自由广场", "The Square"], "自由广场")
+    assert not matches_alias(["蒙冤之战"], "泰版记得-儿子的战争")
+
+
+def test_pick_best_prefers_higher_confidence() -> None:
+    low = _candidate("别的片", "2020-01-01", "星际穿越", 2014, rank=2)
+    high = _candidate("星际穿越", "2014-11-07", "星际穿越", 2014, rank=0)
+    assert pick_best([low, high]) is high
+
+
+def test_build_queries_dedupes_and_limits() -> None:
+    queries = build_queries(
+        ["流浪地球国语", "流浪地球", "流浪地球粤语"], limit=3
+    )
+    assert queries[0] == "流浪地球"
+    assert len(queries) <= 3
+
+
+def test_maybe_enqueue_without_worker_is_noop() -> None:
+    # worker 未启动（测试环境不跑 lifespan）：只应静默返回
+    maybe_enqueue("星际穿越", 2014)
+
+
+@pytest.mark.asyncio
+async def test_detail_endpoint_enqueues_enrichment(db_session, monkeypatch) -> None:
+    calls: list[tuple[str, int | None]] = []
+    monkeypatch.setattr(
+        detail_module, "maybe_enqueue", lambda title, year: calls.append((title, year))
+    )
+
+    async def _no_hidden_filter(_db):
+        return False
+
+    monkeypatch.setattr(detail_module, "_hidden_video_filter", _no_hidden_filter)
+
+    app = FastAPI()
+    app.include_router(detail_module.router, prefix="/api")
+
+    async def _override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_db
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/videos/detail",
+            json={"title": "测试片", "year": 2024, "sources": []},
+        )
+
+    assert response.status_code == 200
+    assert calls == [("测试片", 2024)]
+
+
+@pytest.mark.asyncio
+async def test_stats_endpoint_reports_db_counts(db_session) -> None:
+    now = _utcnow()
+    db_session.add_all(
+        [
+            VideoExternalId(
+                video_id=1, provider="tmdb", external_id="10", media_type="movie",
+                confidence=0.9, match_method="title", matched_at=now,
+            ),
+            VideoExternalId(
+                video_id=2, provider="tmdb", external_id="11", media_type="tv",
+                confidence=0.8, match_method="alias", matched_at=now,
+            ),
+            VideoEnrichmentMiss(
+                video_id=3, provider="tmdb", title="找不到的片", year=2024,
+                reason="no_match", attempts=2, last_attempt_at=now,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    app = FastAPI()
+    app.include_router(system_module.router, prefix="/api")
+
+    async def _override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_db
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.get("/api/system/enrichment/stats")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["db"]["matched_total"] == 2
+    assert body["db"]["by_media_type"] == {"movie": 1, "tv": 1}
+    assert body["db"]["miss_total"] == 1
+    assert body["db"]["miss_by_reason"] == {"no_match": 1}
+    assert body["db"]["matched_24h"] == 2
+    assert "queue_size" in body and "circuit_open" in body
+
+
+@pytest.mark.asyncio
+async def test_record_miss_increments_attempts(db_session) -> None:
+    from app.services.enrichment.service import _record_miss
+
+    await _record_miss(db_session, 5, "某片", 2024, "no_match")
+    await db_session.commit()
+    await _record_miss(db_session, 5, "某片", 2024, "no_match")
+    await db_session.commit()
+
+    row = await db_session.scalar(
+        select(VideoEnrichmentMiss).where(
+            VideoEnrichmentMiss.video_id == 5,
+            VideoEnrichmentMiss.provider == "tmdb",
+        )
+    )
+    assert row is not None
+    assert row.attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_client_search_sends_key_and_parses() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"results": [{"id": 9, "title": "星际穿越"}]})
+
+    client = TmdbClient(
+        "test-key", "https://tmdb.test/3", rps=1000,
+        transport=httpx.MockTransport(handler),
+    )
+    await client.start()
+    try:
+        results = await client.search("movie", "星际穿越")
+    finally:
+        await client.close()
+
+    assert results == [{"id": 9, "title": "星际穿越"}]
+    assert seen[0].url.path == "/3/search/movie"
+    assert seen[0].url.params["api_key"] == "test-key"
+    assert seen[0].url.params["query"] == "星际穿越"
+
+
+@pytest.mark.asyncio
+async def test_client_auth_failure_disables_further_requests() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(401, json={"status_code": 7})
+
+    client = TmdbClient(
+        "bad-key", "https://tmdb.test/3", rps=1000,
+        transport=httpx.MockTransport(handler),
+    )
+    await client.start()
+    try:
+        with pytest.raises(TmdbAuthError):
+            await client.search("movie", "x")
+        with pytest.raises(TmdbAuthError):
+            await client.search("movie", "y")
+    finally:
+        await client.close()
+
+    assert calls == 1
+    assert client.disabled is True
+
+
+@pytest.mark.asyncio
+async def test_client_retries_once_on_429() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(200, json={"results": []})
+
+    client = TmdbClient(
+        "test-key", "https://tmdb.test/3", rps=1000,
+        transport=httpx.MockTransport(handler),
+    )
+    await client.start()
+    try:
+        assert await client.search("movie", "x") == []
+    finally:
+        await client.close()
+
+    assert calls == 2

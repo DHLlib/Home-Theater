@@ -20,6 +20,7 @@ from app.api import (
     settings_api,
     sites,
     sse,
+    system,
     system_categories,
     videos,
     videos_admin,
@@ -588,6 +589,11 @@ async def lifespan(app: FastAPI):
     sse.reset_streams()
     worker_task = asyncio.create_task(download_coordinator())
     scheduler_task = await init_scheduler()
+
+    # 外部元数据后台补全（可选）：没有 key 时 start_worker 直接返回 None
+    from app.services.enrichment import start_worker as start_enrichment_worker
+
+    await start_enrichment_worker()
     yield
     # 先让 SSE 流退出，否则 uvicorn 会一直等这条永不结束的响应
     sse.shutdown_streams()
@@ -614,6 +620,10 @@ async def lifespan(app: FastAPI):
     # 调度器已停，不会再提交新任务；合作取消在途维护任务并兜底清理
     await maintenance_coordinator.shutdown()
     await shutdown_enhancements()
+
+    from app.services.enrichment import stop_worker as stop_enrichment_worker
+
+    await stop_enrichment_worker()
     await close_shared_clients()
     await listen_manager.stop()
 
@@ -713,6 +723,7 @@ app.include_router(sse.router, prefix="/api")
 app.include_router(system_categories.router, prefix="/api")
 app.include_router(category_settings.router, prefix="/api")
 app.include_router(maintenance.router, prefix="/api")
+app.include_router(system.router, prefix="/api")
 
 
 @app.get("/api/health")

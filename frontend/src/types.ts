@@ -684,3 +684,35 @@ export interface SystemCategoryTreeItem {
   enabled?: boolean;
   children: SystemCategoryTreeItem[];
 }
+
+// ===== 元数据补全（运维页） =====
+
+export interface EnrichmentSessionStats {
+  matched: number;
+  missed: number;
+  skipped: number;
+  errors: number;
+}
+
+export interface EnrichmentDbStats {
+  matched_total: number;
+  matched_24h: number;
+  by_media_type: Record<string, number>;
+  avg_confidence: number | null;
+  last_matched_at: string | null;
+  miss_total: number;
+  miss_by_reason: Record<string, number>;
+}
+
+export interface EnrichmentStats {
+  enabled: boolean;
+  worker_running: boolean;
+  queue_size: number;
+  pending: number;
+  miss_cache: number;
+  circuit_open: boolean;
+  circuit_remaining_seconds: number;
+  auth_failed: boolean;
+  session: EnrichmentSessionStats;
+  db: EnrichmentDbStats;
+}

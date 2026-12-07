@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Optional
 import uuid
 
-from sqlalchemy import ARRAY, Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
+from sqlalchemy import ARRAY, Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -576,6 +576,67 @@ class RecommendedVideo(Base):
     sources: Mapped[list[dict]] = mapped_column(JSON, default=list)
     parent_name: Mapped[str] = mapped_column(String, nullable=False)
     rn: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class VideoExternalId(Base):
+    """聚合影片与外部元数据站点的匹配结果（当前只有 TMDB）。
+
+    只增不改：不覆盖 aggregated_videos / video_cache 的任何字段；聚合行被
+    清理后留下悬空 video_id 不影响使用。重新匹配时按 (video_id, provider)
+    覆盖。confidence 低于阈值的结果不落库，宁可缺不可错。
+    """
+
+    __tablename__ = "video_external_ids"
+    __table_args__ = (
+        UniqueConstraint("video_id", "provider", name="uix_video_external_provider"),
+        Index("ix_video_external_lookup", "provider", "external_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(8), nullable=False)
+    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    match_method: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    matched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+
+class VideoMetaExternal(Base):
+    """外部站点补全后的规范元数据（不参与现有列表/详情返回）。"""
+
+    __tablename__ = "video_meta_external"
+
+    video_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    external_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    media_type: Mapped[str] = mapped_column(String(8), nullable=False)
+    title_zh: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    original_title: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    intro: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    genres: Mapped[Optional[list[str]]] = mapped_column(ARRAY(String), nullable=True)
+    keywords: Mapped[Optional[list[str]]] = mapped_column(ARRAY(String), nullable=True)
+    collection_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    collection_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    poster_path: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    popularity: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+
+class VideoEnrichmentMiss(Base):
+    """补全未命中/跳过的记录：用于运维统计与后续重试，不参与展示。"""
+
+    __tablename__ = "video_enrichment_misses"
+    __table_args__ = (Index("ix_enrichment_miss_reason", "reason"),)
+
+    video_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    title: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reason: Mapped[str] = mapped_column(String(16), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    last_attempt_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
 
 
 class MaintenanceJob(Base):
