@@ -31,6 +31,18 @@ YEAR_TAIL_RE = re.compile(r"\s*(?:19|20)\d{2}\s*$")
 SEP = " -_·:：,，.。|/\\"
 
 
+@dataclass(frozen=True)
+class Query:
+    """搜索词 + 是否来自“第N季/第N部”标题。
+
+    季数条目的本地年份通常是“这一季”的年份，而 TMDB 的剧集年份是整部剧
+    首播年；带 season 标记的查询在打分时会放宽年份约束。
+    """
+
+    text: str
+    season: bool = False
+
+
 def clean_title(raw: str) -> str:
     """去掉画质/语言/解说/集数噪声，保留片名主体。"""
     s = (raw or "").strip()
@@ -130,12 +142,22 @@ def pick_best(candidates: list[Candidate]) -> Candidate | None:
     return max(candidates, key=lambda c: (c.confidence, c.similarity))
 
 
-def acceptance(candidate: Candidate, year: int | None) -> tuple[bool, bool]:
+def acceptance(
+    candidate: Candidate, year: int | None, *, season: bool = False
+) -> tuple[bool, bool]:
     """返回 (直接接受, 需要别名校验)。
 
     别名校验针对“TMDB 搜索已经用别名命中、但返回标题与查询不同”的情况
     （例：自由广场 → 方形）。只有排名第一且年份完全一致才值得多花一次请求。
+
+    season=True 时（标题带 第N季/第N部），剧集年份按首播年算，与本地季年份
+    天然不一致，因此只要求标题接近或走别名校验。
     """
+    if season and candidate.media_type == "tv" and candidate.rank == 0:
+        if candidate.similarity >= 0.85:
+            return True, False
+        return False, True
+
     if year is None or candidate.year is None:
         return (candidate.rank == 0 and candidate.similarity >= 0.90), False
     if candidate.year == year:
@@ -172,13 +194,20 @@ def matches_alias(titles: list[str], query: str) -> bool:
     return False
 
 
-def build_queries(titles: list[str], limit: int) -> list[str]:
-    """把多个来源标题展开成去重后的搜索词列表。"""
-    queries: list[str] = []
+def build_queries(titles: list[str], limit: int) -> list[Query]:
+    """把多个来源标题展开成去重后的搜索词列表（带季数标记）。"""
+    queries: list[Query] = []
+    index: dict[str, int] = {}
     for title in titles:
+        season = bool(SEASON_RE.search(clean_title(title)))
         for variant in query_variants(title):
-            if variant not in queries:
-                queries.append(variant)
+            position = index.get(variant)
+            if position is not None:
+                if season and not queries[position].season:
+                    queries[position] = Query(variant, True)
+                continue
             if len(queries) >= limit:
                 return queries
+            index[variant] = len(queries)
+            queries.append(Query(variant, season))
     return queries

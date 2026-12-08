@@ -91,8 +91,28 @@ def test_build_queries_dedupes_and_limits() -> None:
     queries = build_queries(
         ["流浪地球国语", "流浪地球", "流浪地球粤语"], limit=3
     )
-    assert queries[0] == "流浪地球"
+    assert queries[0].text == "流浪地球"
     assert len(queries) <= 3
+
+
+def test_build_queries_marks_season_titles() -> None:
+    queries = build_queries(["豪斯医生第七季"], limit=5)
+    assert any(query.season and query.text == "豪斯医生" for query in queries)
+
+
+def test_season_query_relaxes_year_for_tv() -> None:
+    item = {"id": 1408, "name": "豪斯医生", "first_air_date": "2004-11-16"}
+    candidate = score_candidate(item, "tv", 0, normalize("豪斯医生"), 2010)
+    assert acceptance(candidate, 2010) == (False, False)
+    assert acceptance(candidate, 2010, season=True) == (True, False)
+
+
+def test_season_query_falls_back_to_alias_for_english_title() -> None:
+    item = {"id": 1, "name": "Love, Death & Robots", "first_air_date": "2019-03-15"}
+    candidate = score_candidate(item, "tv", 0, normalize("爱死亡和机器人"), 2025)
+    accepted, needs_alias = acceptance(candidate, 2025, season=True)
+    assert accepted is False
+    assert needs_alias is True
 
 
 def test_maybe_enqueue_without_worker_is_noop() -> None:
@@ -334,6 +354,34 @@ async def test_client_auth_failure_disables_further_requests() -> None:
 
     assert calls == 1
     assert client.disabled is True
+
+
+@pytest.mark.asyncio
+async def test_client_search_multi_filters_non_media() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/3/search/multi"
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"id": 1, "media_type": "person", "name": "某人"},
+                    {"id": 2, "media_type": "movie", "title": "某片"},
+                    {"id": 3, "media_type": "tv", "name": "某剧"},
+                ]
+            },
+        )
+
+    client = TmdbClient(
+        "test-key", "https://tmdb.test/3", rps=1000,
+        transport=httpx.MockTransport(handler),
+    )
+    await client.start()
+    try:
+        rows = await client.search_multi("某")
+    finally:
+        await client.close()
+
+    assert [row["id"] for row in rows] == [2, 3]
 
 
 @pytest.mark.asyncio

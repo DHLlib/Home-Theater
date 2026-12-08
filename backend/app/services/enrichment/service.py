@@ -42,6 +42,7 @@ from app.services.catalog.aggregator import normalize_title
 from .client import TmdbAuthError, TmdbClient, TmdbError, TmdbUnavailable
 from .matcher import (
     Candidate,
+    Query,
     acceptance,
     build_queries,
     candidate_year,
@@ -333,30 +334,39 @@ class _Match:
     query: str
 
 
-async def _match(client: TmdbClient, queries: list[str], year: int | None) -> _Match | None:
+async def _match(
+    client: TmdbClient, queries: list[Query], year: int | None
+) -> _Match | None:
     for query in queries:
-        query_norm = normalize(query)
+        query_norm = normalize(query.text)
         candidates: list[Candidate] = []
-        for media_type in ("movie", "tv"):
-            for rank, item in enumerate(await client.search(media_type, query)):
-                candidates.append(
-                    score_candidate(item, media_type, rank, query_norm, year)
-                )
+        for rank, item in enumerate(await client.search_multi(query.text)):
+            media_type = item.get("media_type")
+            if media_type not in ("movie", "tv"):
+                continue
+            candidates.append(
+                score_candidate(item, media_type, rank, query_norm, year)
+            )
         best = pick_best(candidates)
         if best is None:
             continue
-        accepted, needs_alias = acceptance(best, year)
+        accepted, needs_alias = acceptance(best, year, season=query.season)
         if accepted:
-            if best.confidence >= TMDB_MATCH_MIN_CONFIDENCE:
-                return _Match(best, "title", best.confidence, query)
+            confidence = best.confidence
+            if query.season and best.media_type == "tv":
+                # 季数条目的年份天然对不上，用别名级别的置信度入库
+                confidence = max(confidence, TMDB_MATCH_ALIAS_CONFIDENCE)
+            if confidence >= TMDB_MATCH_MIN_CONFIDENCE:
+                method = "season" if query.season and best.media_type == "tv" else "title"
+                return _Match(best, method, confidence, query.text)
             continue
         if needs_alias:
             tmdb_id = str(best.item.get("id") or "")
             if not tmdb_id:
                 continue
             titles = await client.alternative_titles(best.media_type, tmdb_id)
-            if matches_alias(titles, query):
-                return _Match(best, "alias", TMDB_MATCH_ALIAS_CONFIDENCE, query)
+            if matches_alias(titles, query.text):
+                return _Match(best, "alias", TMDB_MATCH_ALIAS_CONFIDENCE, query.text)
     return None
 
 

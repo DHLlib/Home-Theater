@@ -160,6 +160,19 @@ class TmdbClient:
         )
         return (payload.get("results") or [])[:TMDB_SEARCH_SIZE]
 
+    async def search_multi(self, query: str, language: str = "zh-CN") -> list[dict]:
+        """一次搜电影 + 剧集；人物等结果在这里过滤掉。"""
+        payload = await self._get(
+            "/search/multi",
+            params={"query": query, "language": language,
+                    "include_adult": "false", "page": 1},
+        )
+        rows = [
+            row for row in (payload.get("results") or [])
+            if row.get("media_type") in ("movie", "tv")
+        ]
+        return rows[:TMDB_SEARCH_SIZE]
+
     async def details(self, media_type: str, tmdb_id: str, language: str = "zh-CN") -> dict:
         return await self._get(
             f"/{media_type}/{tmdb_id}",
