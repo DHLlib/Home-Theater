@@ -581,20 +581,22 @@ class RecommendedVideo(Base):
 class VideoExternalId(Base):
     """聚合影片与外部元数据站点的匹配结果（当前只有 TMDB）。
 
-    只增不改：不覆盖 aggregated_videos / video_cache 的任何字段；聚合行被
-    清理后留下悬空 video_id 不影响使用。重新匹配时按 (video_id, provider)
-    覆盖。confidence 低于阈值的结果不落库，宁可缺不可错。
+    只增不改：不覆盖 aggregated_videos / video_cache 的任何字段。
+    work_key = norm_title + '|' + year（无年份为空）是稳定作品键：增量聚合
+    会删除并重建 aggregated_videos 行、id 会变，只有 (标题, 年份) 不变。
     """
 
     __tablename__ = "video_external_ids"
     __table_args__ = (
-        UniqueConstraint("video_id", "provider", name="uix_video_external_provider"),
+        UniqueConstraint("provider", "work_key", name="uix_video_external_work"),
         Index("ix_video_external_lookup", "provider", "external_id"),
+        Index("ix_video_external_video", "video_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    video_id: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    video_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    work_key: Mapped[str] = mapped_column(String, nullable=False)
     external_id: Mapped[str] = mapped_column(String(32), nullable=False)
     media_type: Mapped[str] = mapped_column(String(8), nullable=False)
     confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
@@ -606,9 +608,14 @@ class VideoMetaExternal(Base):
     """外部站点补全后的规范元数据（不参与现有列表/详情返回）。"""
 
     __tablename__ = "video_meta_external"
+    __table_args__ = (
+        UniqueConstraint("provider", "work_key", name="uix_video_meta_work"),
+    )
 
-    video_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    work_key: Mapped[str] = mapped_column(String, nullable=False)
     external_id: Mapped[str] = mapped_column(String(32), nullable=False)
     media_type: Mapped[str] = mapped_column(String(8), nullable=False)
     title_zh: Mapped[Optional[str]] = mapped_column(String, nullable=True)
@@ -628,10 +635,15 @@ class VideoEnrichmentMiss(Base):
     """补全未命中/跳过的记录：用于运维统计与后续重试，不参与展示。"""
 
     __tablename__ = "video_enrichment_misses"
-    __table_args__ = (Index("ix_enrichment_miss_reason", "reason"),)
+    __table_args__ = (
+        UniqueConstraint("provider", "work_key", name="uix_enrichment_miss_work"),
+        Index("ix_enrichment_miss_reason", "reason"),
+    )
 
-    video_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    video_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    work_key: Mapped[str] = mapped_column(String, nullable=False)
     title: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     reason: Mapped[str] = mapped_column(String(16), nullable=False)

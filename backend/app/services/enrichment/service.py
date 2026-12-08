@@ -10,27 +10,32 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import and_, delete, exists, func, not_, or_, select
+from sqlalchemy import String, and_, delete, exists, func, not_, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import settings
 from app.constants import (
     TMDB_ENRICH_QUEUE_MAX,
+    TMDB_INITIAL_SCAN_DONE_KEY,
     TMDB_MATCH_ALIAS_CONFIDENCE,
     TMDB_MATCH_MIN_CONFIDENCE,
     TMDB_MATCH_TTL_DAYS,
     TMDB_MAX_QUERIES_PER_VIDEO,
+    TMDB_SCAN_BATCH,
+    TMDB_SCAN_STATE_KEY,
     TMDB_SKIP_TYPE_KEYWORDS,
 )
 from app.db import async_session_factory
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
+    AppConfig,
     VideoCache,
     VideoEnrichmentMiss,
     VideoExternalId,
@@ -65,32 +70,74 @@ _client: TmdbClient | None = None
 _misses: dict[tuple[str, int | None], float] = {}
 _session_stats = {"matched": 0, "missed": 0, "skipped": 0, "errors": 0}
 
+_scan_state: dict = {
+    "state": "idle",  # idle | running | stopped | done | interrupted | failed
+    "cursor": 0,
+    "processed": 0,
+    "matched": 0,
+    "missed": 0,
+    "skipped": 0,
+    "cached": 0,
+    "failed": 0,
+    "total": 0,
+    "min_sources": 2,
+    "limit": 0,
+    "started_at": None,
+    "updated_at": None,
+    "error": None,
+}
+_scan_task: asyncio.Task | None = None
+_scan_cancel = asyncio.Event()
+
 
 def _config_ready() -> bool:
     return bool(settings.tmdb_api_key) and settings.tmdb_enrich_enabled
 
 
-def _cache_key(title: str, year: int | None) -> tuple[str, int | None]:
+def work_key(norm_title: str, year: int | None) -> str:
+    """稳定作品键：增量聚合会重建行、id 会变，只有 (标题, 年份) 不变。"""
+    return f"{norm_title}\x1f{year if year is not None else ''}"
+
+
+def queue_key(title: str, year: int | None) -> tuple[str, int | None]:
     return (normalize_title(title) or title.strip(), year)
 
 
 def maybe_enqueue(title: str | None, year: int | None) -> None:
-    """请求路径调用：只入队，永不阻塞、永不抛错。"""
+    """详情路径调用：只入队，永不阻塞、永不抛错。"""
     if not _config_ready() or not title:
         return
+    _enqueue_pair(queue_key(title, year))
+
+
+def enqueue_works(pairs: list[tuple[str, int | None]]) -> int:
+    """聚合路径调用：把受影响的 (norm_title, year) 入队；已补全的会被 worker 跳过。"""
+    if not _config_ready():
+        return 0
+    added = 0
+    for norm, year in pairs:
+        if not norm:
+            continue
+        if _enqueue_pair((norm, year)):
+            added += 1
+    return added
+
+
+def _enqueue_pair(key: tuple[str, int | None]) -> bool:
     queue = _queue
     if queue is None or _worker is None or _worker.done():
-        return
-    key = _cache_key(title, year)
+        return False
     if not key[0] or key in _pending:
-        return
+        return False
     if queue.qsize() >= TMDB_ENRICH_QUEUE_MAX:
-        return
+        return False
     _pending.add(key)
     try:
         queue.put_nowait(key)
     except asyncio.QueueFull:
         _pending.discard(key)
+        return False
+    return True
 
 
 async def start_worker() -> asyncio.Task | None:
@@ -102,6 +149,7 @@ async def start_worker() -> asyncio.Task | None:
         return _worker
     for stat_key in _session_stats:
         _session_stats[stat_key] = 0
+    await _restore_scan_state()
     _client = TmdbClient(
         settings.tmdb_api_key,
         settings.tmdb_api_base,
@@ -110,12 +158,44 @@ async def start_worker() -> asyncio.Task | None:
     await _client.start()
     _queue = asyncio.Queue(maxsize=TMDB_ENRICH_QUEUE_MAX)
     _worker = asyncio.create_task(_worker_loop(), name="tmdb-enrich")
+    if settings.tmdb_auto_initial_scan:
+        asyncio.create_task(_auto_start_initial_scan(), name="tmdb-auto-scan")
     logger.info("tmdb 后台补全 worker 已启动 base=%s", settings.tmdb_api_base)
     return _worker
 
 
+async def _auto_start_initial_scan() -> None:
+    """首次启动（或中断后重启）自动跑一遍已聚合视频。"""
+    try:
+        await asyncio.sleep(5)  # 让启动任务先完成
+        if _scan_task is not None and not _scan_task.done():
+            return
+        async with async_session_factory() as db:
+            done = await db.get(AppConfig, TMDB_INITIAL_SCAN_DONE_KEY)
+        if done is not None:
+            return
+        resume = _scan_state["state"] in ("interrupted", "stopped")
+        after_id = _scan_state["cursor"] if resume else 0
+        await start_scan(min_sources=1, limit=0, after_id=after_id)
+        logger.info("tmdb 初始化扫描已自动启动 after_id=%s", after_id)
+    except RuntimeError as exc:
+        logger.info("tmdb 初始化扫描未启动：%s", exc)
+    except Exception:
+        logger.exception("tmdb 初始化扫描启动失败")
+
+
 async def stop_worker() -> None:
-    global _queue, _worker, _client
+    global _queue, _worker, _client, _scan_task
+    scan = _scan_task
+    if scan is not None and not scan.done():
+        _scan_cancel.set()
+        scan.cancel()
+        try:
+            await scan
+        except asyncio.CancelledError:
+            pass
+    _scan_task = None
+
     task, _worker = _worker, None
     _queue = None
     _pending.clear()
@@ -135,9 +215,9 @@ async def _worker_loop() -> None:
     if queue is None:
         return
     while True:
-        title, year = await queue.get()
+        norm, year = await queue.get()
         try:
-            await _enrich(title, year)
+            await _enrich_work(norm, year)
         except asyncio.CancelledError:
             raise
         except TmdbAuthError:
@@ -149,30 +229,222 @@ async def _worker_loop() -> None:
             logger.warning("tmdb 暂不可用：%s", exc)
         except Exception:
             _session_stats["errors"] += 1
-            logger.exception("tmdb 补全异常 title=%s", title)
+            logger.exception("tmdb 补全异常 title=%s", norm)
         finally:
-            _pending.discard((title, year))
+            _pending.discard((norm, year))
             queue.task_done()
 
 
-async def _enrich(title: str, year: int | None) -> None:
+def scan_snapshot() -> dict:
+    return dict(_scan_state)
+
+
+async def start_scan(
+    *, min_sources: int = 2, limit: int = 0, after_id: int | None = None
+) -> dict:
+    """启动库内扫描（进程内后台任务）；已在跑时抛 RuntimeError。"""
+    global _scan_task, _scan_cancel
+    if not _config_ready():
+        raise RuntimeError("补全未启用（缺少 TMDB_API_KEY）")
+    if _client is None or _worker is None or _worker.done():
+        raise RuntimeError("补全 worker 未运行")
+    if _scan_task is not None and not _scan_task.done():
+        raise RuntimeError("扫描已在运行")
+
+    start_id = _scan_state["cursor"] if after_id is None else max(after_id, 0)
+    now = _utcnow().isoformat(timespec="seconds")
+    _scan_cancel = asyncio.Event()
+    _scan_state.update(
+        {
+            "state": "running",
+            "cursor": start_id,
+            "processed": 0,
+            "matched": 0,
+            "missed": 0,
+            "skipped": 0,
+            "cached": 0,
+            "failed": 0,
+            "total": 0,
+            "min_sources": max(min_sources, 1),
+            "limit": max(limit, 0),
+            "started_at": now,
+            "updated_at": now,
+            "error": None,
+        }
+    )
+    await _save_scan_state()
+    _scan_task = asyncio.create_task(
+        _scan_loop(max(min_sources, 1), max(limit, 0), start_id),
+        name="tmdb-scan",
+    )
+    logger.info(
+        "tmdb 库内扫描已启动 after_id=%s min_sources=%s limit=%s",
+        start_id,
+        min_sources,
+        limit,
+    )
+    return scan_snapshot()
+
+
+def cancel_scan() -> dict:
+    if _scan_task is not None and not _scan_task.done():
+        _scan_cancel.set()
+        if _scan_state["state"] == "running":
+            _scan_state["state"] = "stopping"
+    return scan_snapshot()
+
+
+async def _scan_loop(min_sources: int, limit: int, after_id: int) -> None:
+    global _scan_task
+    client = _client
+    state = _scan_state
+    cancel = _scan_cancel
+    processed = 0
+    cursor = after_id
+    try:
+        if client is None:
+            state.update(state="failed", error="补全 worker 未运行")
+            return
+
+        async with async_session_factory() as db:
+            state["total"] = await count_candidates(db, min_sources=min_sources)
+        await _save_scan_state()
+
+        while not cancel.is_set():
+            async with async_session_factory() as db:
+                rows = await scan_candidates(
+                    db,
+                    after_id=cursor,
+                    limit=TMDB_SCAN_BATCH,
+                    min_sources=min_sources,
+                )
+            if not rows:
+                state["state"] = "done"
+                break
+
+            for video_id, norm, year, title in rows:
+                if cancel.is_set():
+                    state["state"] = "stopped"
+                    break
+                try:
+                    status = await enrich_video(video_id, norm, year, title, client)
+                except TmdbAuthError:
+                    state.update(state="failed", error="TMDB 密钥无效")
+                    return
+                except TmdbUnavailable as exc:
+                    state.update(state="failed", error=f"TMDB 暂不可用：{exc}")
+                    return
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("扫描补全失败 video_id=%s", video_id)
+                    status = "failed"
+
+                key = status if status in ("matched", "missed", "skipped", "cached", "failed") else "failed"
+                state[key] += 1
+                processed += 1
+                cursor = video_id
+                state["processed"] = processed
+                state["cursor"] = cursor
+                state["updated_at"] = _utcnow().isoformat(timespec="seconds")
+
+                if processed % 20 == 0:
+                    await _save_scan_state()
+                if limit and processed >= limit:
+                    state["state"] = "done"
+                    break
+
+            await _save_scan_state()
+            if state["state"] in ("done", "stopped"):
+                break
+    except asyncio.CancelledError:
+        state["state"] = "stopped"
+        raise
+    except Exception as exc:
+        state.update(state="failed", error=type(exc).__name__)
+        logger.exception("tmdb 扫描失败")
+    finally:
+        state["updated_at"] = _utcnow().isoformat(timespec="seconds")
+        await _save_scan_state()
+        if state["state"] == "done" and not state.get("limit"):
+            await _mark_initial_scan_done()
+        logger.info(
+            "tmdb 扫描结束 state=%s processed=%s matched=%s missed=%s skipped=%s",
+            state["state"], state["processed"], state["matched"],
+            state["missed"], state["skipped"],
+        )
+        _scan_task = None
+
+
+async def _save_scan_state() -> None:
+    try:
+        payload = json.dumps(_scan_state, ensure_ascii=False)
+        async with async_session_factory() as db:
+            row = await db.get(AppConfig, TMDB_SCAN_STATE_KEY)
+            if row is None:
+                db.add(AppConfig(key=TMDB_SCAN_STATE_KEY, value=payload))
+            else:
+                row.value = payload
+            await db.commit()
+    except Exception:
+        logger.warning("保存扫描状态失败", exc_info=True)
+
+
+async def _mark_initial_scan_done() -> None:
+    try:
+        async with async_session_factory() as db:
+            row = await db.get(AppConfig, TMDB_INITIAL_SCAN_DONE_KEY)
+            now = _utcnow().isoformat(timespec="seconds")
+            if row is None:
+                db.add(AppConfig(key=TMDB_INITIAL_SCAN_DONE_KEY, value=now))
+            else:
+                row.value = now
+            await db.commit()
+    except Exception:
+        logger.warning("写入初始化扫描完成标记失败", exc_info=True)
+
+
+async def _restore_scan_state() -> None:
+    try:
+        async with async_session_factory() as db:
+            row = await db.get(AppConfig, TMDB_SCAN_STATE_KEY)
+        if row is None or not row.value:
+            return
+        data = json.loads(row.value)
+        if not isinstance(data, dict):
+            return
+        for key in _scan_state:
+            if key in data:
+                _scan_state[key] = data[key]
+        if _scan_state["state"] in ("running", "stopping"):
+            _scan_state["state"] = "interrupted"
+            _scan_state["error"] = "服务重启，扫描已中断"
+        logger.info(
+            "已恢复扫描状态 state=%s cursor=%s",
+            _scan_state["state"],
+            _scan_state["cursor"],
+        )
+    except Exception:
+        logger.warning("恢复扫描状态失败", exc_info=True)
+
+
+async def _enrich_work(norm: str, year: int | None) -> None:
     client = _client
     if client is None:
         return
-    key = _cache_key(title, year)
+    key = (norm, year)
     missed_at = _misses.get(key)
     if missed_at is not None and time.monotonic() - missed_at < _MISS_TTL_SECONDS:
         return
 
     # 解析聚合行用一段独立连接，网络请求期间不占用连接池
     async with async_session_factory() as db:
-        resolved = await _resolve_video(db, title, year)
-    if resolved is None:
+        row = (await db.execute(_video_by_work(norm, year))).first()
+    if row is None:
         _remember_miss(key)
         return
 
-    video_id, video_year = resolved
-    status = await _enrich_resolved(client, video_id, title, year, video_year)
+    status = await _enrich_resolved(client, row.id, norm, row.year, row.title)
     if status == "matched":
         _session_stats["matched"] += 1
         _misses.pop(key, None)
@@ -184,25 +456,37 @@ async def _enrich(title: str, year: int | None) -> None:
         _remember_miss(key)
 
 
-async def enrich_by_id(
-    video_id: int, title: str, year: int | None, client: TmdbClient
+def _video_by_work(norm: str, year: int | None):
+    stmt = select(
+        AggregatedVideoV3.id, AggregatedVideoV3.title, AggregatedVideoV3.year
+    ).where(AggregatedVideoV3.norm_title == norm)
+    if year is None:
+        stmt = stmt.where(AggregatedVideoV3.year.is_(None))
+    else:
+        stmt = stmt.where(AggregatedVideoV3.year == year)
+    return stmt.limit(1)
+
+
+async def enrich_video(
+    video_id: int, norm: str, year: int | None, title: str, client: TmdbClient
 ) -> str:
-    """扫描脚本用：按已知聚合行补全，返回 matched/cached/missed/skipped/invalid。"""
-    return await _enrich_resolved(client, video_id, title, year, year)
+    """扫描脚本/扫描任务用：按已知聚合行补全，返回状态字符串。"""
+    return await _enrich_resolved(client, video_id, norm, year, title)
 
 
 async def _enrich_resolved(
     client: TmdbClient,
     video_id: int,
-    title: str,
+    norm: str,
     year: int | None,
-    video_year: int | None,
+    title: str,
 ) -> str:
+    key = work_key(norm, year)
     async with async_session_factory() as db:
         existing = await db.scalar(
             select(VideoExternalId).where(
-                VideoExternalId.video_id == video_id,
                 VideoExternalId.provider == PROVIDER,
+                VideoExternalId.work_key == key,
             )
         )
         if existing is not None and existing.matched_at > _utcnow() - timedelta(
@@ -213,9 +497,9 @@ async def _enrich_resolved(
         sources = await _load_sources(db, video_id)
         type_names = [type_name for _, type_name in sources if type_name]
         if _should_skip(type_names):
-            await _record_miss(db, video_id, title, year, "skipped")
+            await _record_miss(db, video_id, key, title, year, "skipped")
             await db.commit()
-            logger.info("tmdb 跳过非影视内容 video_id=%s types=%s", video_id, type_names[:3])
+            logger.info("tmdb 跳过非影视内容 work=%s types=%s", key[:40], type_names[:3])
             return "skipped"
 
     query_titles = [name for name, _ in sources if name] or [title]
@@ -223,37 +507,18 @@ async def _enrich_resolved(
     if not queries:
         return "invalid"
 
-    match = await _match(client, queries, video_year)
+    match = await _match(client, queries, year)
     if match is None:
         async with async_session_factory() as db:
-            await _record_miss(db, video_id, title, year, "no_match")
+            await _record_miss(db, video_id, key, title, year, "no_match")
             await db.commit()
-        logger.info("tmdb 未命中 video_id=%s title=%s", video_id, title)
+        logger.info("tmdb 未命中 work=%s title=%s", key[:40], title)
         return "missed"
 
     details = await _fetch_details(client, match)
     async with async_session_factory() as db:
-        await _persist(db, video_id, match, details)
+        await _persist(db, video_id, key, match, details)
     return "matched"
-
-
-async def _resolve_video(
-    db, title: str, year: int | None
-) -> tuple[int, int | None] | None:
-    norm = normalize_title(title)
-    if not norm:
-        return None
-    base = select(AggregatedVideoV3.id, AggregatedVideoV3.year).where(
-        AggregatedVideoV3.norm_title == norm
-    )
-    stmt = base.where(
-        AggregatedVideoV3.year.is_(None) if year is None else AggregatedVideoV3.year == year
-    )
-    row = (await db.execute(stmt.limit(1))).first()
-    if row is None:
-        # 不跨年份兜底：同名不同年的重拍/续集很容易匹配错，宁可缺
-        return None
-    return row.id, row.year
 
 
 async def _load_sources(db, video_id: int) -> list[tuple[str, str | None]]:
@@ -281,6 +546,15 @@ def _should_skip(type_names: list[str]) -> bool:
     )
 
 
+def _scan_work_key():
+    """SQL 侧生成与 Python work_key 一致的字符串。"""
+    return func.concat(
+        AggregatedVideoV3.norm_title,
+        "\x1f",
+        func.cast(AggregatedVideoV3.year, String),
+    )
+
+
 def _candidate_conditions(min_sources: int) -> list:
     """扫描候选的过滤条件：多来源、未匹配、至少一个非噪声分类。"""
     junk_like = or_(
@@ -294,8 +568,8 @@ def _candidate_conditions(min_sources: int) -> list:
         or_(AggregatedSource.type_name.is_(None), not_(junk_like)),
     )
     fresh_match = exists().where(
-        VideoExternalId.video_id == AggregatedVideoV3.id,
         VideoExternalId.provider == PROVIDER,
+        VideoExternalId.work_key == _scan_work_key(),
         VideoExternalId.matched_at
         > _utcnow() - timedelta(days=TMDB_MATCH_TTL_DAYS),
     )
@@ -308,15 +582,20 @@ def _candidate_conditions(min_sources: int) -> list:
 
 async def scan_candidates(
     db, *, after_id: int, limit: int, min_sources: int = 1
-) -> list[tuple[int, str, int | None]]:
+) -> list[tuple[int, str, int | None, str]]:
     stmt = (
-        select(AggregatedVideoV3.id, AggregatedVideoV3.title, AggregatedVideoV3.year)
+        select(
+            AggregatedVideoV3.id,
+            AggregatedVideoV3.norm_title,
+            AggregatedVideoV3.year,
+            AggregatedVideoV3.title,
+        )
         .where(AggregatedVideoV3.id > after_id, *_candidate_conditions(min_sources))
         .order_by(AggregatedVideoV3.id)
         .limit(limit)
     )
     rows = await db.execute(stmt)
-    return [(row.id, row.title, row.year) for row in rows]
+    return [(row.id, row.norm_title, row.year, row.title) for row in rows]
 
 
 async def count_candidates(db, *, min_sources: int = 1) -> int:
@@ -382,7 +661,7 @@ def _remember_miss(key: tuple[str, int | None]) -> None:
 
 
 async def _record_miss(
-    db, video_id: int, title: str, year: int | None, reason: str
+    db, video_id: int, key: str, title: str, year: int | None, reason: str
 ) -> None:
     now = _utcnow()
     await db.execute(
@@ -390,6 +669,7 @@ async def _record_miss(
         .values(
             video_id=video_id,
             provider=PROVIDER,
+            work_key=key,
             title=title,
             year=year,
             reason=reason,
@@ -397,8 +677,9 @@ async def _record_miss(
             last_attempt_at=now,
         )
         .on_conflict_do_update(
-            index_elements=["video_id", "provider"],
+            index_elements=["provider", "work_key"],
             set_={
+                "video_id": video_id,
                 "title": title,
                 "year": year,
                 "reason": reason,
@@ -420,7 +701,9 @@ async def _fetch_details(client: TmdbClient, match: _Match) -> dict:
         return {}
 
 
-async def _persist(db, video_id: int, match: _Match, details: dict) -> None:
+async def _persist(
+    db, video_id: int, key: str, match: _Match, details: dict
+) -> None:
     item = match.candidate.item
     media_type = match.candidate.media_type
     tmdb_id = str(item.get("id") or "")
@@ -456,6 +739,7 @@ async def _persist(db, video_id: int, match: _Match, details: dict) -> None:
         .values(
             video_id=video_id,
             provider=PROVIDER,
+            work_key=key,
             external_id=tmdb_id,
             media_type=media_type,
             confidence=match.confidence,
@@ -463,8 +747,9 @@ async def _persist(db, video_id: int, match: _Match, details: dict) -> None:
             matched_at=now,
         )
         .on_conflict_do_update(
-            index_elements=["video_id", "provider"],
+            index_elements=["provider", "work_key"],
             set_={
+                "video_id": video_id,
                 "external_id": tmdb_id,
                 "media_type": media_type,
                 "confidence": match.confidence,
@@ -478,24 +763,25 @@ async def _persist(db, video_id: int, match: _Match, details: dict) -> None:
         .values(
             video_id=video_id,
             provider=PROVIDER,
+            work_key=key,
             fetched_at=now,
             **values,
         )
         .on_conflict_do_update(
-            index_elements=["video_id", "provider"],
-            set_={**values, "fetched_at": now},
+            index_elements=["provider", "work_key"],
+            set_={"video_id": video_id, **values, "fetched_at": now},
         )
     )
     await db.execute(
         delete(VideoEnrichmentMiss).where(
-            VideoEnrichmentMiss.video_id == video_id,
+            VideoEnrichmentMiss.work_key == key,
             VideoEnrichmentMiss.provider == PROVIDER,
         )
     )
     await db.commit()
     logger.info(
-        "tmdb 补全成功 video_id=%s %s/%s method=%s conf=%.2f query=%s",
-        video_id, media_type, tmdb_id, match.method, match.confidence, match.query,
+        "tmdb 补全成功 work=%s %s/%s method=%s conf=%.2f query=%s",
+        key[:40], media_type, tmdb_id, match.method, match.confidence, match.query,
     )
 
 
@@ -512,6 +798,7 @@ def runtime_stats() -> dict:
         "circuit_remaining_seconds": round(client.circuit_remaining, 1) if client else 0.0,
         "auth_failed": bool(client and client.disabled),
         "session": dict(_session_stats),
+        "scan": dict(_scan_state),
     }
 
 

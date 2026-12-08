@@ -25,7 +25,7 @@ from app.db import async_session_factory, init_db
 from app.services.enrichment.client import TmdbAuthError, TmdbClient, TmdbUnavailable
 from app.services.enrichment.service import (
     count_candidates,
-    enrich_by_id,
+    enrich_video,
     scan_candidates,
 )
 
@@ -102,11 +102,11 @@ async def main() -> int:
             if not rows:
                 break
 
-            for video_id, title, year in rows:
+            for video_id, norm, year, title in rows:
                 status = ""
                 for attempt in range(2):
                     try:
-                        status = await enrich_by_id(video_id, title, year, client)
+                        status = await enrich_video(video_id, norm, year, title, client)
                         break
                     except TmdbAuthError:
                         print("TMDB 密钥无效，扫描停止。", flush=True)

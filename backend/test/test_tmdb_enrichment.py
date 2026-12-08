@@ -25,7 +25,7 @@ from app.services.enrichment.matcher import (
 )
 from app.services.enrichment.service import (
     count_candidates,
-    enrich_by_id,
+    enrich_video,
     maybe_enqueue,
     scan_candidates,
 )
@@ -121,6 +121,29 @@ def test_maybe_enqueue_without_worker_is_noop() -> None:
 
 
 @pytest.mark.asyncio
+async def test_enqueue_works_dedupes(monkeypatch) -> None:
+    import asyncio
+
+    from app.services.enrichment import service
+
+    class _AliveWorker:
+        def done(self) -> bool:
+            return False
+
+    queue: asyncio.Queue = asyncio.Queue(maxsize=10)
+    monkeypatch.setattr(service, "_queue", queue)
+    monkeypatch.setattr(service, "_worker", _AliveWorker())
+    monkeypatch.setattr(service, "_pending", set())
+
+    added = service.enqueue_works(
+        [("星际穿越", 2014), ("星际穿越", 2014), ("流浪地球", 2019)]
+    )
+
+    assert added == 2
+    assert queue.qsize() == 2
+
+
+@pytest.mark.asyncio
 async def test_detail_endpoint_enqueues_enrichment(db_session, monkeypatch) -> None:
     calls: list[tuple[str, int | None]] = []
     monkeypatch.setattr(
@@ -156,15 +179,15 @@ async def test_stats_endpoint_reports_db_counts(db_session) -> None:
     db_session.add_all(
         [
             VideoExternalId(
-                video_id=1, provider="tmdb", external_id="10", media_type="movie",
-                confidence=0.9, match_method="title", matched_at=now,
+                video_id=1, provider="tmdb", work_key="w1", external_id="10",
+                media_type="movie", confidence=0.9, match_method="title", matched_at=now,
             ),
             VideoExternalId(
-                video_id=2, provider="tmdb", external_id="11", media_type="tv",
-                confidence=0.8, match_method="alias", matched_at=now,
+                video_id=2, provider="tmdb", work_key="w2", external_id="11",
+                media_type="tv", confidence=0.8, match_method="alias", matched_at=now,
             ),
             VideoEnrichmentMiss(
-                video_id=3, provider="tmdb", title="找不到的片", year=2024,
+                video_id=3, provider="tmdb", work_key="w3", title="找不到的片", year=2024,
                 reason="no_match", attempts=2, last_attempt_at=now,
             ),
         ]
@@ -196,14 +219,14 @@ async def test_stats_endpoint_reports_db_counts(db_session) -> None:
 async def test_record_miss_increments_attempts(db_session) -> None:
     from app.services.enrichment.service import _record_miss
 
-    await _record_miss(db_session, 5, "某片", 2024, "no_match")
+    await _record_miss(db_session, 5, "某片\x1f2024", "某片", 2024, "no_match")
     await db_session.commit()
-    await _record_miss(db_session, 5, "某片", 2024, "no_match")
+    await _record_miss(db_session, 5, "某片\x1f2024", "某片", 2024, "no_match")
     await db_session.commit()
 
     row = await db_session.scalar(
         select(VideoEnrichmentMiss).where(
-            VideoEnrichmentMiss.video_id == 5,
+            VideoEnrichmentMiss.work_key == "某片\x1f2024",
             VideoEnrichmentMiss.provider == "tmdb",
         )
     )
@@ -243,8 +266,8 @@ async def test_scan_candidates_filters_noise_and_matched(db_session) -> None:
     )
     db_session.add(
         VideoExternalId(
-            video_id=matched.id, provider="tmdb", external_id="9",
-            media_type="movie", confidence=1.0, matched_at=_utcnow(),
+            video_id=matched.id, provider="tmdb", work_key="已匹配\x1f2021",
+            external_id="9", media_type="movie", confidence=1.0, matched_at=_utcnow(),
         )
     )
     await db_session.commit()
@@ -259,6 +282,75 @@ async def test_scan_candidates_filters_noise_and_matched(db_session) -> None:
     rows_strict = await scan_candidates(db_session, after_id=0, limit=10, min_sources=2)
     assert [row[0] for row in rows_strict] == [normal.id]
     assert await count_candidates(db_session, min_sources=1) == 2
+
+
+@pytest.mark.asyncio
+async def test_scan_endpoint_requires_worker(db_session) -> None:
+    app = FastAPI()
+    app.include_router(system_module.router, prefix="/api")
+
+    async def _override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_db
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        response = await client.post(
+            "/api/system/enrichment/scan", json={"min_sources": 2, "limit": 10}
+        )
+
+    assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_scan_loop_completes_and_counts(db_session, monkeypatch) -> None:
+    from app.services.enrichment import service
+
+    class _AliveWorker:
+        def done(self) -> bool:
+            return False
+
+    async def fake_count(_db, *, min_sources: int) -> int:
+        return 2
+
+    async def fake_candidates(_db, *, after_id: int, limit: int, min_sources: int):
+        return (
+            []
+            if after_id >= 2
+            else [(1, "甲", 2020, "甲片"), (2, "乙", 2021, "乙片")]
+        )
+
+    async def fake_enrich(video_id: int, _norm: str, _year, _title, _client) -> str:
+        return "matched" if video_id == 1 else "missed"
+
+    monkeypatch.setattr(service, "count_candidates", fake_count)
+    monkeypatch.setattr(service, "scan_candidates", fake_candidates)
+    monkeypatch.setattr(service, "enrich_video", fake_enrich)
+    monkeypatch.setattr(service, "_client", object())
+    monkeypatch.setattr(service, "_worker", _AliveWorker())
+
+    try:
+        await service.start_scan(min_sources=2, limit=0)
+        task = service._scan_task
+        assert task is not None
+        await task
+
+        assert service._scan_state["state"] == "done"
+        assert service._scan_state["processed"] == 2
+        assert service._scan_state["matched"] == 1
+        assert service._scan_state["missed"] == 1
+        assert service._scan_state["cursor"] == 2
+    finally:
+        service._client = None
+        service._worker = None
+        service._scan_task = None
+        service._scan_state.update(
+            {
+                "state": "idle", "cursor": 0, "processed": 0, "matched": 0,
+                "missed": 0, "skipped": 0, "cached": 0, "failed": 0,
+                "total": 0, "error": None,
+            }
+        )
 
 
 @pytest.mark.asyncio
@@ -290,14 +382,14 @@ async def test_enrich_by_id_cached_and_skipped(db_session) -> None:
     )
     db_session.add(
         VideoExternalId(
-            video_id=cached.id, provider="tmdb", external_id="1",
-            media_type="movie", confidence=1.0, matched_at=_utcnow(),
+            video_id=cached.id, provider="tmdb", work_key="已匹配片\x1f2020",
+            external_id="1", media_type="movie", confidence=1.0, matched_at=_utcnow(),
         )
     )
     await db_session.commit()
 
-    assert await enrich_by_id(cached.id, "已匹配片", 2020, None) == "cached"
-    assert await enrich_by_id(skipped.id, "足球录像", 2024, None) == "skipped"
+    assert await enrich_video(cached.id, "已匹配片", 2020, "已匹配片", None) == "cached"
+    assert await enrich_video(skipped.id, "足球录像", 2024, "足球录像", None) == "skipped"
 
     miss = await db_session.scalar(
         select(VideoEnrichmentMiss).where(VideoEnrichmentMiss.video_id == skipped.id)

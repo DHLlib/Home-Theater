@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     tmdb_image_base: str = "https://media.themoviedb.org/t/p"
     tmdb_enrich_enabled: bool = True
     tmdb_enrich_rps: float = 6.0
+    tmdb_auto_initial_scan: bool = True
 
     # 分类映射读路径：true 走数据库中间表，false 回退 JSON
     # 分类映射已改为按站点手动挂载，旧 USE_CATEGORY_MAPPING_TABLE 不再读取。

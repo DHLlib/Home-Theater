@@ -904,6 +904,19 @@ async def incrementally_update_aggregated_tables(
         await refresh_remote_source_counts(db, affected_sites)
         await db.commit()
 
+        # 新聚合结果入补全队列：worker 按 work_key 判断，已补全的会直接跳过，
+        # 所以“旧片新增来源”不会重复请求 TMDB。
+        try:
+            from app.services.enrichment import enqueue_works
+
+            queued = enqueue_works(
+                [(norm, year) for norm, year, _item, _lu in sorted_items]
+            )
+            if queued:
+                logger.info("补全队列新增 %d 个作品", queued)
+        except Exception:
+            logger.warning("补全入队失败（不影响聚合）", exc_info=True)
+
         logger.info("增量聚合完成: videos=%d, sources=%d", len(sorted_items), sum(len(item["sources"]) for _, _, item, _ in sorted_items))
         return True
 
