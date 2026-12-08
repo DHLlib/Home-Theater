@@ -15,7 +15,7 @@ import time
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import and_, delete, func, select
+from sqlalchemy import and_, delete, exists, func, not_, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import settings
@@ -163,14 +163,41 @@ async def _enrich(title: str, year: int | None) -> None:
     if missed_at is not None and time.monotonic() - missed_at < _MISS_TTL_SECONDS:
         return
 
-    # 第一段只查询：拿完立刻释放连接，网络请求期间不占用连接池
+    # 解析聚合行用一段独立连接，网络请求期间不占用连接池
     async with async_session_factory() as db:
         resolved = await _resolve_video(db, title, year)
-        if resolved is None:
-            _remember_miss(key)
-            return
-        video_id, video_year = resolved
+    if resolved is None:
+        _remember_miss(key)
+        return
 
+    video_id, video_year = resolved
+    status = await _enrich_resolved(client, video_id, title, year, video_year)
+    if status == "matched":
+        _session_stats["matched"] += 1
+        _misses.pop(key, None)
+    elif status == "missed":
+        _session_stats["missed"] += 1
+        _remember_miss(key)
+    elif status == "skipped":
+        _session_stats["skipped"] += 1
+        _remember_miss(key)
+
+
+async def enrich_by_id(
+    video_id: int, title: str, year: int | None, client: TmdbClient
+) -> str:
+    """扫描脚本用：按已知聚合行补全，返回 matched/cached/missed/skipped/invalid。"""
+    return await _enrich_resolved(client, video_id, title, year, year)
+
+
+async def _enrich_resolved(
+    client: TmdbClient,
+    video_id: int,
+    title: str,
+    year: int | None,
+    video_year: int | None,
+) -> str:
+    async with async_session_factory() as db:
         existing = await db.scalar(
             select(VideoExternalId).where(
                 VideoExternalId.video_id == video_id,
@@ -180,38 +207,33 @@ async def _enrich(title: str, year: int | None) -> None:
         if existing is not None and existing.matched_at > _utcnow() - timedelta(
             days=TMDB_MATCH_TTL_DAYS
         ):
-            return
+            return "cached"
 
         sources = await _load_sources(db, video_id)
         type_names = [type_name for _, type_name in sources if type_name]
         if _should_skip(type_names):
             await _record_miss(db, video_id, title, year, "skipped")
             await db.commit()
-            _session_stats["skipped"] += 1
-            _remember_miss(key)
             logger.info("tmdb 跳过非影视内容 video_id=%s types=%s", video_id, type_names[:3])
-            return
+            return "skipped"
 
     query_titles = [name for name, _ in sources if name] or [title]
     queries = build_queries(query_titles, TMDB_MAX_QUERIES_PER_VIDEO)
     if not queries:
-        return
+        return "invalid"
 
     match = await _match(client, queries, video_year)
     if match is None:
-        _remember_miss(key)
-        _session_stats["missed"] += 1
         async with async_session_factory() as db:
             await _record_miss(db, video_id, title, year, "no_match")
             await db.commit()
         logger.info("tmdb 未命中 video_id=%s title=%s", video_id, title)
-        return
+        return "missed"
 
     details = await _fetch_details(client, match)
     async with async_session_factory() as db:
         await _persist(db, video_id, match, details)
-    _session_stats["matched"] += 1
-    _misses.pop(key, None)
+    return "matched"
 
 
 async def _resolve_video(
@@ -256,6 +278,51 @@ def _should_skip(type_names: list[str]) -> bool:
         any(keyword in name for keyword in TMDB_SKIP_TYPE_KEYWORDS)
         for name in type_names
     )
+
+
+def _candidate_conditions(min_sources: int) -> list:
+    """扫描候选的过滤条件：多来源、未匹配、至少一个非噪声分类。"""
+    junk_like = or_(
+        *[
+            AggregatedSource.type_name.like(f"%{keyword}%")
+            for keyword in TMDB_SKIP_TYPE_KEYWORDS
+        ]
+    )
+    enrichable_source = exists().where(
+        AggregatedSource.aggregated_video_id == AggregatedVideoV3.id,
+        or_(AggregatedSource.type_name.is_(None), not_(junk_like)),
+    )
+    fresh_match = exists().where(
+        VideoExternalId.video_id == AggregatedVideoV3.id,
+        VideoExternalId.provider == PROVIDER,
+        VideoExternalId.matched_at
+        > _utcnow() - timedelta(days=TMDB_MATCH_TTL_DAYS),
+    )
+    return [
+        AggregatedVideoV3.source_count >= min_sources,
+        not_(fresh_match),
+        enrichable_source,
+    ]
+
+
+async def scan_candidates(
+    db, *, after_id: int, limit: int, min_sources: int = 1
+) -> list[tuple[int, str, int | None]]:
+    stmt = (
+        select(AggregatedVideoV3.id, AggregatedVideoV3.title, AggregatedVideoV3.year)
+        .where(AggregatedVideoV3.id > after_id, *_candidate_conditions(min_sources))
+        .order_by(AggregatedVideoV3.id)
+        .limit(limit)
+    )
+    rows = await db.execute(stmt)
+    return [(row.id, row.title, row.year) for row in rows]
+
+
+async def count_candidates(db, *, min_sources: int = 1) -> int:
+    stmt = select(func.count()).select_from(AggregatedVideoV3).where(
+        *_candidate_conditions(min_sources)
+    )
+    return await db.scalar(stmt) or 0
 
 
 @dataclass(frozen=True)

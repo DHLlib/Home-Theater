@@ -11,7 +11,7 @@ from sqlalchemy import select
 from app.api import system as system_module
 from app.api.videos import detail as detail_module
 from app.db import get_db
-from app.models import VideoEnrichmentMiss, VideoExternalId, _utcnow
+from app.models import VideoCache, VideoEnrichmentMiss, VideoExternalId, _utcnow
 from app.services.enrichment.client import TmdbAuthError, TmdbClient
 from app.services.enrichment.matcher import (
     acceptance,
@@ -23,7 +23,12 @@ from app.services.enrichment.matcher import (
     query_variants,
     score_candidate,
 )
-from app.services.enrichment.service import maybe_enqueue
+from app.services.enrichment.service import (
+    count_candidates,
+    enrich_by_id,
+    maybe_enqueue,
+    scan_candidates,
+)
 
 
 def _candidate(title: str, release: str | None, query: str, query_year: int | None,
@@ -184,6 +189,101 @@ async def test_record_miss_increments_attempts(db_session) -> None:
     )
     assert row is not None
     assert row.attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_scan_candidates_filters_noise_and_matched(db_session) -> None:
+    from app.models import AggregatedSource, AggregatedVideoV3, Site
+
+    db_session.add(Site(id=1, name="scan-site", base_url="https://scan.test", enabled=True))
+    videos = [
+        AggregatedVideoV3(title="普通片", year=2020, norm_title="普通片", source_count=2),
+        AggregatedVideoV3(title="足球集锦", year=2024, norm_title="足球集锦", source_count=2),
+        AggregatedVideoV3(title="已匹配", year=2021, norm_title="已匹配", source_count=3),
+        AggregatedVideoV3(title="单来源", year=2019, norm_title="单来源", source_count=1),
+    ]
+    db_session.add_all(videos)
+    await db_session.flush()
+    normal, sport, matched, single = videos
+    db_session.add_all(
+        [
+            AggregatedSource(
+                aggregated_video_id=normal.id, site_id=1, original_id="a", type_name="剧情片"
+            ),
+            AggregatedSource(
+                aggregated_video_id=sport.id, site_id=1, original_id="b", type_name="足球"
+            ),
+            AggregatedSource(
+                aggregated_video_id=matched.id, site_id=1, original_id="c", type_name="剧情片"
+            ),
+            AggregatedSource(
+                aggregated_video_id=single.id, site_id=1, original_id="d", type_name="剧情片"
+            ),
+        ]
+    )
+    db_session.add(
+        VideoExternalId(
+            video_id=matched.id, provider="tmdb", external_id="9",
+            media_type="movie", confidence=1.0, matched_at=_utcnow(),
+        )
+    )
+    await db_session.commit()
+
+    rows = await scan_candidates(db_session, after_id=0, limit=10, min_sources=1)
+    ids = [row[0] for row in rows]
+    assert normal.id in ids
+    assert sport.id not in ids
+    assert matched.id not in ids
+    assert single.id in ids
+
+    rows_strict = await scan_candidates(db_session, after_id=0, limit=10, min_sources=2)
+    assert [row[0] for row in rows_strict] == [normal.id]
+    assert await count_candidates(db_session, min_sources=1) == 2
+
+
+@pytest.mark.asyncio
+async def test_enrich_by_id_cached_and_skipped(db_session) -> None:
+    from app.models import AggregatedSource, AggregatedVideoV3, Site
+
+    db_session.add(
+        Site(id=1, name="enrich-site", base_url="https://enrich.test", enabled=True)
+    )
+    cached = AggregatedVideoV3(title="已匹配片", year=2020, norm_title="已匹配片", source_count=2)
+    skipped = AggregatedVideoV3(title="足球录像", year=2024, norm_title="足球录像", source_count=1)
+    db_session.add_all([cached, skipped])
+    await db_session.flush()
+    db_session.add_all(
+        [
+            AggregatedSource(
+                aggregated_video_id=cached.id, site_id=1, original_id="a", type_name="剧情片"
+            ),
+            AggregatedSource(
+                aggregated_video_id=skipped.id, site_id=1, original_id="b", type_name="足球"
+            ),
+            VideoCache(
+                site_id=1, original_id="a", title="已匹配片", type_name="剧情片", has_detail=True
+            ),
+            VideoCache(
+                site_id=1, original_id="b", title="足球录像", type_name="足球", has_detail=True
+            ),
+        ]
+    )
+    db_session.add(
+        VideoExternalId(
+            video_id=cached.id, provider="tmdb", external_id="1",
+            media_type="movie", confidence=1.0, matched_at=_utcnow(),
+        )
+    )
+    await db_session.commit()
+
+    assert await enrich_by_id(cached.id, "已匹配片", 2020, None) == "cached"
+    assert await enrich_by_id(skipped.id, "足球录像", 2024, None) == "skipped"
+
+    miss = await db_session.scalar(
+        select(VideoEnrichmentMiss).where(VideoEnrichmentMiss.video_id == skipped.id)
+    )
+    assert miss is not None
+    assert miss.reason == "skipped"
 
 
 @pytest.mark.asyncio
