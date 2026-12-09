@@ -175,6 +175,7 @@
 }
 
 .ops-icon-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -196,9 +197,6 @@
   color: var(--text-primary);
 }
 /* 图标按钮的命中区外扩到 44，视觉保持 36。 */
-.ops-icon-btn {
-  position: relative;
-}
 .ops-icon-btn::after {
   content: "";
   position: absolute;
