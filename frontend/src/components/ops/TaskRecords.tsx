@@ -426,9 +426,9 @@ export default function TaskRecords({
         <span className="ops-section-chev">
           <ChevronIcon />
         </span>
-        <span className="ops-section-title">任务中心</span>
+        <span className="ops-section-title">任务记录</span>
         {active.length > 0 && (
-          <span className="ops-state is-active">活动任务 {active.length}</span>
+          <span className="ops-state is-active">进行中 {active.length}</span>
         )}
         <span className="ops-section-count">
           {loading ? "加载中" : error ? "加载失败" : `最近 ${countText} 条`}
@@ -436,7 +436,7 @@ export default function TaskRecords({
         <span className="ops-section-right">
           {loading || error || !latestJob
             ? "—"
-            : `最近 ${formatShortTime(latestJob.created_at)}`}
+            : `最新 ${formatShortTime(latestJob.created_at)}`}
         </span>
       </button>
       {open && <div className="ops-section-body">{body}</div>}

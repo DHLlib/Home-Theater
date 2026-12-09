@@ -1,11 +1,11 @@
 import {
   useCallback,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
-  type CSSProperties,
   type ReactNode,
 } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,6 +16,8 @@ import ActionSheet, {
   type ActionSheetAction,
 } from "../components/ActionSheet";
 import CrawlLogs from "../components/ops/CrawlLogs";
+import EnrichmentPanel from "../components/ops/EnrichmentPanel";
+import { CleanupAction, SiteActions } from "../components/ops/OpsActions";
 import OpsOverview from "../components/ops/OpsOverview";
 import OpsTabs, { type OpsView } from "../components/ops/OpsTabs";
 import SiteManifest from "../components/ops/SiteManifest";
@@ -23,16 +25,7 @@ import SiteOpsSheet from "../components/ops/SiteOpsSheet";
 import StatBar from "../components/ops/StatBar";
 import TaskRecords from "../components/ops/TaskRecords";
 import TrendPanel from "../components/ops/TrendPanel";
-import {
-  ActivityIcon,
-  DownloadIcon,
-  MoreIcon,
-  PlusIcon,
-  RadarIcon,
-  RefreshIcon,
-  ServerIcon,
-  UploadIcon,
-} from "../components/ops/icons";
+import { MoreIcon, RefreshIcon, ServerIcon } from "../components/ops/icons";
 import {
   activeJobFor,
   filterSites,
@@ -56,6 +49,7 @@ import {
   probeSitesBatch,
 } from "../api/sites";
 import { getCrawlerStats } from "../api/videos";
+import { getEnrichmentStats } from "../api/system";
 import {
   MAINTENANCE_JOBS_KEY,
   MAINTENANCE_OVERVIEW_KEY,
@@ -70,11 +64,7 @@ import type {
 } from "../types";
 
 type Speed = "eco" | "normal" | "fast";
-const SPEED_OPTIONS: { value: Speed; label: string }[] = [
-  { value: "eco", label: "省流" },
-  { value: "normal", label: "标准" },
-  { value: "fast", label: "快速" },
-];
+
 type SiteFilter = "all" | "attention" | "active" | "disabled";
 
 const SORT_OPTIONS: { value: SiteSort; label: string }[] = [
@@ -163,6 +153,12 @@ export default function Ops() {
     queryFn: getCrawlerStats,
     staleTime: 60_000,
   });
+  const enrichmentQuery = useQuery({
+    queryKey: ["enrichment-stats"],
+    queryFn: getEnrichmentStats,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
 
   const sites = sitesQuery.data ?? [];
   const statuses = overview?.sites ?? [];
@@ -175,6 +171,7 @@ export default function Ops() {
   const [view, setView] = useState<OpsView>("overview");
   const [sort, setSort] = useState<SiteSort>(readSort);
   const [speed, setSpeed] = useState<Speed>(readSpeed);
+  const [search, setSearch] = useState("");
   const [sheetSiteId, setSheetSiteId] = useState<number | null>(null);
   const [showAdd, setShowAdd] = useState(false);
   const [showSniff, setShowSniff] = useState(false);
@@ -256,10 +253,15 @@ export default function Ops() {
     return map;
   }, [sites]);
 
-  const filteredSites = useMemo(
-    () => sortSites(filterSites(statuses, filter, jobs), sort, jobs),
-    [filter, jobs, sort, statuses]
-  );
+  const query = useDeferredValue(search.trim().toLocaleLowerCase("zh-CN"));
+  const filteredSites = useMemo(() => {
+    const matched = query
+      ? filterSites(statuses, filter, jobs).filter((site) =>
+          site.site_name.toLocaleLowerCase("zh-CN").includes(query)
+        )
+      : filterSites(statuses, filter, jobs);
+    return sortSites(matched, sort, jobs);
+  }, [filter, jobs, query, sort, statuses]);
   const counts = useMemo(
     () => ({
       all: statuses.length,
@@ -303,6 +305,8 @@ export default function Ops() {
   const fullActive = globalActiveJob("crawl.full", jobs);
   const fillActive = globalActiveJob("detail.fill", jobs);
   const cleanupActive = globalActiveJob("cache.cleanup", jobs);
+  const cleanupBusy =
+    Boolean(cleanupActive) || startingKind === "cache.cleanup";
 
   const askConfirm = (next: ConfirmState) => setConfirm(next);
 
@@ -522,6 +526,22 @@ export default function Ops() {
         handleExport();
       },
     },
+    {
+      key: "add",
+      label: "添加站点",
+      onClick: () => {
+        setShowMobileMore(false);
+        setShowAdd(true);
+      },
+    },
+    {
+      key: "cleanup",
+      label: cleanupBusy ? "清理进行中…" : "清理失效资源",
+      onClick: () => {
+        setShowMobileMore(false);
+        askCleanup();
+      },
+    },
   ];
 
   const filterDefinitions: { key: SiteFilter; label: string }[] = [
@@ -532,65 +552,19 @@ export default function Ops() {
   ];
 
   const siteActionButtons = (
-    <>
-      <button
-        type="button"
-        className="ops-tool-btn"
-        disabled={sitesUnavailable || probeBusy}
-        onClick={askBatchProbe}
-      >
-        <ActivityIcon />
-        {probeBusy
-          ? `检测中 ${probeProgress.done}/${probeProgress.total}`
-          : "批量检测"}
-      </button>
-      <button
-        type="button"
-        className="ops-tool-btn"
-        disabled={sitesUnavailable}
-        onClick={() => setShowSniff(true)}
-      >
-        <RadarIcon />
-        批量嗅探
-      </button>
-      <span className="ops-tool-divider" aria-hidden="true" />
-      <button
-        type="button"
-        className="ops-tool-btn"
-        disabled={sitesUnavailable}
-        onClick={() => fileInputRef.current?.click()}
-      >
-        <UploadIcon />
-        导入站点
-      </button>
-      <button
-        type="button"
-        className="ops-tool-btn"
-        disabled={sitesUnavailable}
-        onClick={handleExport}
-      >
-        <DownloadIcon />
-        导出站点
-      </button>
-      <button
-        type="button"
-        className="btn ops-add-site"
-        disabled={sitesLoading || sitesError}
-        onClick={() => setShowAdd(true)}
-      >
-        <PlusIcon />
-        <span className="ops-add-label">添加站点</span>
-      </button>
-      <button
-        type="button"
-        className="ops-icon-btn ops-more"
-        aria-label="更多站点操作"
-        title="更多站点操作"
-        onClick={() => setShowMobileMore(true)}
-      >
-        <MoreIcon />
-      </button>
-    </>
+    <SiteActions
+      probeBusy={probeBusy}
+      probeDone={probeProgress.done}
+      probeTotal={probeProgress.total}
+      disabled={sitesUnavailable}
+      addDisabled={sitesLoading || sitesError}
+      onProbe={askBatchProbe}
+      onSniff={() => setShowSniff(true)}
+      onImport={() => fileInputRef.current?.click()}
+      onExport={handleExport}
+      onAdd={() => setShowAdd(true)}
+      onMore={() => setShowMobileMore(true)}
+    />
   );
 
   const showSites = () => {
@@ -627,13 +601,14 @@ export default function Ops() {
           <div className="ops-header-actions">
             <button
               type="button"
-              className="ops-refresh"
+              className="ops-icon-btn ops-refresh"
               aria-label="刷新统计"
               title="刷新统计"
               onClick={refreshAll}
             >
               <RefreshIcon />
             </button>
+            <span className="ops-action-divider" aria-hidden="true" />
             <button
               type="button"
               className="btn btn-primary ops-action-primary"
@@ -664,68 +639,26 @@ export default function Ops() {
                   ? "全量刮削中…"
                   : "全量刮削"}
             </button>
+            <CleanupAction
+              speed={speed}
+              onSpeedChange={handleSpeedChange}
+              busy={cleanupBusy}
+              disabled={sitesUnavailable}
+              onStart={askCleanup}
+            />
             <button
               type="button"
-              className="btn btn-danger"
-              disabled={
-                sitesUnavailable || Boolean(cleanupActive) || startingKind === "cache.cleanup"
-              }
-              title={sitesUnavailable ? "请先添加采集站" : undefined}
-              onClick={askCleanup}
+              className="ops-icon-btn ops-more ops-header-more"
+              aria-label="更多维护动作"
+              title="更多维护动作"
+              onClick={() => setShowMobileMore(true)}
             >
-              {cleanupActive || startingKind === "cache.cleanup"
-                ? "清理进行中…"
-                : "清理失效资源"}
+              <MoreIcon />
             </button>
-            <div
-              className={`ops-speed${sitesUnavailable || cleanupActive ? " is-disabled" : ""}`}
-            >
-              <div className="ops-speed-head">
-                <span>清理速度</span>
-                <strong>
-                  {SPEED_OPTIONS.find((item) => item.value === speed)?.label}
-                </strong>
-              </div>
-              <input
-                className="ops-speed-range"
-                type="range"
-                min={0}
-                max={SPEED_OPTIONS.length - 1}
-                step={1}
-                value={SPEED_OPTIONS.findIndex((item) => item.value === speed)}
-                aria-label="清理速度"
-                aria-valuetext={
-                  SPEED_OPTIONS.find((item) => item.value === speed)?.label
-                }
-                disabled={sitesUnavailable || Boolean(cleanupActive)}
-                onChange={(event) =>
-                  handleSpeedChange(
-                    SPEED_OPTIONS[Number(event.target.value)]?.value ?? "eco"
-                  )
-                }
-                style={
-                  {
-                    "--speed-progress": `${
-                      (SPEED_OPTIONS.findIndex((item) => item.value === speed) /
-                        (SPEED_OPTIONS.length - 1)) *
-                      100
-                    }%`,
-                  } as CSSProperties
-                }
-              />
-              <div className="ops-speed-ticks" aria-hidden="true">
-                {SPEED_OPTIONS.map((item) => (
-                  <span
-                    key={item.value}
-                    className={item.value === speed ? "is-current" : undefined}
-                  >
-                    {item.label}
-                  </span>
-                ))}
-              </div>
-            </div>
           </div>
         </header>
+
+        <OpsTabs value={view} onChange={setView} />
 
         <StatBar
           stats={statsQuery.data}
@@ -733,8 +666,6 @@ export default function Ops() {
           error={statsQuery.isError}
           onRetry={() => void statsQuery.refetch()}
         />
-
-        <OpsTabs value={view} onChange={setView} />
 
         {view === "overview" && (
           <>
@@ -757,6 +688,12 @@ export default function Ops() {
               onShowDisabled={showDisabled}
               onShowTasks={showTasks}
               onCancel={askCancel}
+            />
+            <EnrichmentPanel
+              stats={enrichmentQuery.data}
+              loading={enrichmentQuery.isLoading}
+              error={enrichmentQuery.isError}
+              onRetry={() => void enrichmentQuery.refetch()}
             />
             {!statsQuery.isError && (
               <div className="ops-overview-trend">
@@ -795,6 +732,17 @@ export default function Ops() {
                 </div>
               </div>
               <div className="ops-toolbar-right">
+                <label className="ops-search">
+                  <input
+                    type="search"
+                    className="ops-search-input"
+                    placeholder="查找站点"
+                    aria-label="按名称查找站点"
+                    value={search}
+                    disabled={sitesUnavailable}
+                    onChange={(event) => setSearch(event.target.value)}
+                  />
+                </label>
                 <label className="ops-sort">
                   <span className="ops-sort-label">排序</span>
                   <select
@@ -862,11 +810,14 @@ export default function Ops() {
               </div>
             ) : filteredSites.length === 0 ? (
               <div className="ops-filter-empty">
-                没有符合筛选的站点{" "}
+                {query ? `没有名称包含「${search.trim()}」的站点` : "没有符合筛选的站点"}{" "}
                 <button
                   type="button"
                   className="ops-text-btn"
-                  onClick={() => setFilter("all")}
+                  onClick={() => {
+                    setFilter("all");
+                    setSearch("");
+                  }}
                 >
                   查看全部
                 </button>
@@ -952,7 +903,7 @@ export default function Ops() {
       />
       <ActionSheet
         open={showMobileMore}
-        title="更多站点操作"
+        title="更多维护动作"
         actions={mobileActions}
         onClose={() => setShowMobileMore(false)}
       />

@@ -192,7 +192,7 @@ describe("TaskRecords", () => {
       />
     );
 
-    await userEvent.click(screen.getByRole("button", { name: /任务中心/ }));
+    await userEvent.click(screen.getByRole("button", { name: /任务记录/ }));
     // 不能只给一个红色「失败」，必须能看到失败原因
     expect(screen.getByText(/人机校验拦截/)).toBeInTheDocument();
     expect(screen.getByText(/已补 0/)).toBeInTheDocument();
@@ -212,7 +212,7 @@ describe("TaskRecords", () => {
       />
     );
 
-    await userEvent.click(screen.getByRole("button", { name: /任务中心/ }));
+    await userEvent.click(screen.getByRole("button", { name: /任务记录/ }));
     expect(screen.getByText("定时增量 · 2 条")).toBeInTheDocument();
     expect(screen.getByText("成功 1")).toBeInTheDocument();
     expect(screen.getByText("中断 1")).toBeInTheDocument();
@@ -230,7 +230,7 @@ describe("TaskRecords", () => {
       />
     );
 
-    await userEvent.click(screen.getByRole("button", { name: /任务中心/ }));
+    await userEvent.click(screen.getByRole("button", { name: /任务记录/ }));
     expect(screen.getByText("任务记录加载失败")).toBeInTheDocument();
   });
 });

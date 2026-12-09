@@ -75,6 +75,9 @@ function CurrentRun({
   const total = job?.progress_total || 0;
   const done = job?.progress_completed || 0;
   const progress = total > 0 ? `${done} / ${total}` : null;
+  const percent = total > 0 ? Math.min(100, (done / total) * 100) : 0;
+  const running =
+    job?.state === "running" && total > 0 ? "opsDeterminate" : "opsIndeterminate";
 
   return (
     <section
@@ -100,8 +103,25 @@ function CurrentRun({
                     ? "等待资源释放后自动继续"
                     : "可以发起补全、刮削或清理")}
         </p>
+        {job && job.state === "running" && (
+          <div
+            className={`ops-current-track is-${running}`}
+            role="progressbar"
+            aria-label="任务进度"
+            aria-valuemin={0}
+            aria-valuemax={total > 0 ? total : undefined}
+            aria-valuenow={total > 0 ? done : undefined}
+            aria-valuetext={progress ?? "扫描中"}
+          >
+            <i style={total > 0 ? { width: `${percent}%` } : undefined} />
+          </div>
+        )}
       </div>
       <dl className="ops-current-facts">
+        <div>
+          <dt>{channel ? "采集通道" : "活动任务"}</dt>
+          <dd>{channel ? `${channel.active}/${channel.limit}` : active.length}</dd>
+        </div>
         <div>
           <dt>触发方式</dt>
           <dd>{job ? triggerLabel(job.trigger) : "—"}</dd>
@@ -109,10 +129,6 @@ function CurrentRun({
         <div>
           <dt>开始时间</dt>
           <dd>{job ? formatShortTime(job.created_at) : "—"}</dd>
-        </div>
-        <div>
-          <dt>{channel ? "采集通道" : "活动任务"}</dt>
-          <dd>{channel ? `${channel.active}/${channel.limit}` : active.length}</dd>
         </div>
       </dl>
       <div className="ops-current-actions">
