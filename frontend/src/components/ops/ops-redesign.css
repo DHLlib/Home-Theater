@@ -326,20 +326,23 @@
 }
 
 /* ---------- 统计：一条摘要带，六项等宽，不和页头争宽 ---------- */
+/* 分隔线用 1px 网格间隙加描边底噪实现：任意断点掉行都不会错位。 */
 .ops-stat-line {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1px;
   align-items: stretch;
   margin: 0 0 16px;
   border: 1px solid var(--border);
   border-radius: var(--card-radius);
-  background: var(--bg-elevated);
+  background: var(--border);
+  overflow: hidden;
   list-style: none;
 }
 .ops-stat-group {
   display: contents;
 }
-/* 段名只在 900px 以下掉行时出现，宽屏用竖线分隔。 */
+/* 段名只在 900px 以下掉行时出现，宽屏靠间隙与留白分隔。 */
 .ops-stat-group-label {
   display: none;
 }
@@ -349,11 +352,8 @@
   gap: 2px;
   min-width: 0;
   padding: 12px 16px;
-  border-left: 1px solid var(--border);
-}
-.ops-stat-item:first-child,
-.ops-stat-group:first-child > .ops-stat-item {
-  border-left: 0;
+  border: 0;
+  background: var(--bg-elevated);
 }
 .ops-stat-label {
   color: var(--text-muted);
@@ -1818,18 +1818,8 @@
   .ops-stat-line {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .ops-stat-group {
-    display: contents;
-  }
   .ops-stat-item {
     padding: 10px 12px;
-  }
-  .ops-stat-item:nth-child(3n + 2),
-  .ops-stat-item:nth-child(3n + 3) {
-    border-left: 1px solid var(--border);
-  }
-  .ops-stat-item:nth-child(n + 4) {
-    border-top: 1px solid var(--border);
   }
   .ops-stat-value {
     font-size: 17px;
