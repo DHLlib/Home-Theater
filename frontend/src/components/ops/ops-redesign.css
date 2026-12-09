@@ -201,10 +201,12 @@
   border-radius: 0 var(--control-radius) var(--control-radius) 0;
   background: transparent;
   color: var(--danger);
-  font-size: 12px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
 }
 .ops-console .ops-cleanup-speed svg {
+  width: 12px;
+  height: 12px;
   transition: transform var(--dur-base) var(--ease-out);
 }
 .ops-console .ops-cleanup-speed:hover:not(:disabled)[aria-expanded],

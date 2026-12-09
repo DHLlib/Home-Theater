@@ -52,7 +52,7 @@ export function CleanupAction({
     <div className="ops-cleanup" ref={rootRef}>
       <button
         type="button"
-        className="btn btn-danger ops-cleanup-main"
+        className="ops-btn ops-cleanup-main"
         disabled={disabled || busy}
         title={disabled ? "请先添加采集站" : undefined}
         onClick={onStart}
@@ -61,7 +61,7 @@ export function CleanupAction({
       </button>
       <button
         type="button"
-        className="btn btn-danger ops-cleanup-speed"
+        className="ops-btn ops-cleanup-speed"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`清理速度 ${label}`}
