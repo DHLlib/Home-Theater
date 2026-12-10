@@ -28,6 +28,7 @@ from app.constants import (
     TMDB_MATCH_TTL_DAYS,
     TMDB_MAX_QUERIES_PER_VIDEO,
     TMDB_SCAN_BATCH,
+    TMDB_SCAN_CONCURRENCY,
     TMDB_SCAN_STATE_KEY,
     TMDB_SKIP_TYPE_KEYWORDS,
 )
@@ -322,37 +323,56 @@ async def _scan_loop(min_sources: int, limit: int, after_id: int) -> None:
                 state["state"] = "done"
                 break
 
-            for video_id, norm, year, title in rows:
+            for start in range(0, len(rows), TMDB_SCAN_CONCURRENCY):
                 if cancel.is_set():
                     state["state"] = "stopped"
                     break
-                try:
-                    status = await enrich_video(video_id, norm, year, title, client)
-                except TmdbAuthError:
-                    state.update(state="failed", error="TMDB 密钥无效")
-                    return
-                except TmdbUnavailable as exc:
-                    state.update(state="failed", error=f"TMDB 暂不可用：{exc}")
-                    return
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    logger.exception("扫描补全失败 video_id=%s", video_id)
-                    status = "failed"
+                chunk = rows[start : start + TMDB_SCAN_CONCURRENCY]
+                results = await asyncio.gather(
+                    *(
+                        enrich_video(video_id, norm, year, title, client)
+                        for video_id, norm, year, title in chunk
+                    ),
+                    return_exceptions=True,
+                )
 
-                key = status if status in ("matched", "missed", "skipped", "cached", "failed") else "failed"
-                state[key] += 1
-                processed += 1
-                cursor = video_id
-                state["processed"] = processed
-                state["cursor"] = cursor
-                state["updated_at"] = _utcnow().isoformat(timespec="seconds")
+                fatal: str | None = None
+                for (video_id, _norm, _year, _title), result in zip(chunk, results):
+                    if isinstance(result, TmdbAuthError):
+                        fatal = "TMDB 密钥无效"
+                        status = "failed"
+                    elif isinstance(result, TmdbUnavailable):
+                        fatal = f"TMDB 暂不可用：{result}"
+                        status = "failed"
+                    elif isinstance(result, Exception):
+                        logger.error("扫描补全失败 video_id=%s err=%s", video_id, result)
+                        status = "failed"
+                    else:
+                        status = result
 
-                if processed % 20 == 0:
-                    await _save_scan_state()
-                if limit and processed >= limit:
-                    state["state"] = "done"
+                    key = (
+                        status
+                        if status in ("matched", "missed", "skipped", "cached", "failed")
+                        else "failed"
+                    )
+                    state[key] += 1
+                    processed += 1
+                    cursor = video_id
+                    state["processed"] = processed
+                    state["cursor"] = cursor
+                    state["updated_at"] = _utcnow().isoformat(timespec="seconds")
+
+                    if limit and processed >= limit:
+                        state["state"] = "done"
+                        break
+
+                if fatal is not None:
+                    state.update(state="failed", error=fatal)
+                    return
+                if state["state"] == "done":
                     break
+                if processed % 20 < len(chunk):
+                    await _save_scan_state()
 
             await _save_scan_state()
             if state["state"] in ("done", "stopped"):
