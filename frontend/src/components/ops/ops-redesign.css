@@ -1759,3 +1759,55 @@
     animation: none;
   }
 }
+
+/* 元数据补全（右栏底部） */
+.ops-enrich {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  background: var(--bg-elevated);
+}
+.ops-enrich-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ops-enrich-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ops-enrich-state {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+.ops-enrich-state.is-warn { color: var(--warning); }
+.ops-enrich-state.is-danger { color: var(--danger); }
+.ops-enrich-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin: 12px 0 0;
+}
+.ops-enrich-facts dt {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+.ops-enrich-facts dd {
+  margin: 3px 0 0;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.ops-enrich-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.ops-enrich-note.is-danger { color: var(--danger); }

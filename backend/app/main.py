@@ -20,6 +20,7 @@ from app.api import (
     settings_api,
     sites,
     sse,
+    system,
     system_categories,
     videos,
     videos_admin,
@@ -487,6 +488,41 @@ async def _loop_lag_watchdog(threshold: float = 2.0) -> None:
             log.warning("event_loop_lag %.1fs", lag)
 
 
+async def _ensure_enrichment_schema() -> None:
+    """补全表结构升级：旧版绑 video_id，聚合重建后会变孤儿；改为稳定 work_key。
+
+    这三张表是补全功能新增的，旧数据可由初始化扫描重建；这里一次性重建，
+    避免聚合行 id 变化后留下悬空记录。
+    """
+    from sqlalchemy import text
+
+    log = logging.getLogger(__name__)
+    async with engine.begin() as conn:
+        has_table = await conn.scalar(
+            text("SELECT to_regclass('public.video_external_ids') IS NOT NULL")
+        )
+        if not has_table:
+            return
+        has_work_key = await conn.scalar(
+            text(
+                "SELECT 1 FROM information_schema.columns "
+                "WHERE table_name = 'video_external_ids' AND column_name = 'work_key'"
+            )
+        )
+        if has_work_key:
+            return
+        log.warning(
+            "补全表结构升级：重建 video_external_ids / video_meta_external / "
+            "video_enrichment_misses（旧补全会由初始化扫描重新补齐）"
+        )
+        await conn.execute(
+            text(
+                "DROP TABLE IF EXISTS video_enrichment_misses, "
+                "video_meta_external, video_external_ids"
+            )
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
@@ -495,6 +531,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(get_ssl_context)
     await shutdown_enhancements()
     await check_db_connection()
+    await _ensure_enrichment_schema()
     await init_db()
     # 重启前遗留的 running 补全任务恢复为 interrupted（在调度器启动前完成）
     await fill_status_tracker.recover_interrupted(async_session_factory)
@@ -588,6 +625,11 @@ async def lifespan(app: FastAPI):
     sse.reset_streams()
     worker_task = asyncio.create_task(download_coordinator())
     scheduler_task = await init_scheduler()
+
+    # 外部元数据后台补全（可选）：没有 key 时 start_worker 直接返回 None
+    from app.services.enrichment import start_worker as start_enrichment_worker
+
+    await start_enrichment_worker()
     yield
     # 先让 SSE 流退出，否则 uvicorn 会一直等这条永不结束的响应
     sse.shutdown_streams()
@@ -614,6 +656,10 @@ async def lifespan(app: FastAPI):
     # 调度器已停，不会再提交新任务；合作取消在途维护任务并兜底清理
     await maintenance_coordinator.shutdown()
     await shutdown_enhancements()
+
+    from app.services.enrichment import stop_worker as stop_enrichment_worker
+
+    await stop_enrichment_worker()
     await close_shared_clients()
     await listen_manager.stop()
 
@@ -713,6 +759,7 @@ app.include_router(sse.router, prefix="/api")
 app.include_router(system_categories.router, prefix="/api")
 app.include_router(category_settings.router, prefix="/api")
 app.include_router(maintenance.router, prefix="/api")
+app.include_router(system.router, prefix="/api")
 
 
 @app.get("/api/health")

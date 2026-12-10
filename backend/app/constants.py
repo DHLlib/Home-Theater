@@ -140,6 +140,31 @@ PLAYBACK_ENHANCEMENT_START_TIMEOUT_SECONDS = 12.0
 PLAYBACK_ENHANCEMENT_IDLE_SECONDS = 30.0
 
 # ------------------------------------------------------------------
+# 外部元数据补全（TMDB，后台静默）
+# ------------------------------------------------------------------
+
+TMDB_TIMEOUT_SECONDS = 10.0
+TMDB_MAX_QUERIES_PER_VIDEO = 3       # 每部片最多用几个标题变体去搜
+TMDB_SEARCH_SIZE = 8                 # 每次搜索只看前 8 条候选
+TMDB_MATCH_MIN_CONFIDENCE = 0.72     # 低于此值不落库（宁可缺不可错）
+TMDB_MATCH_ALIAS_CONFIDENCE = 0.90   # 经 alternative_titles 校验后的置信度
+TMDB_MATCH_TTL_DAYS = 180            # 匹配结果有效期，过期重新匹配
+TMDB_ENRICH_QUEUE_MAX = 500          # 内存队列上限，满了直接丢弃（静默）
+TMDB_SCAN_BATCH = 200                # 库内扫描每次读取的候选数
+TMDB_SCAN_STATE_KEY = "enrichment_scan_state"
+TMDB_INITIAL_SCAN_DONE_KEY = "enrichment_initial_scan_done"
+TMDB_CIRCUIT_FAILURES = 5            # 连续失败多少次熔断
+TMDB_CIRCUIT_COOLDOWN_SECONDS = 1800.0
+TMDB_RETRY_AFTER_MAX_SECONDS = 10.0
+
+# 这些分类的内容没有任何外部影视库覆盖，直接跳过，省请求
+TMDB_SKIP_TYPE_KEYWORDS = (
+    "体育", "足球", "篮球", "NBA", "CBA", "斯诺克", "网球", "赛事",
+    "自拍", "传媒", "伦理", "写真", "福利", "成人",
+    "短剧", "微短剧",
+)
+
+# ------------------------------------------------------------------
 # 视频列表 / 聚合查询
 # ------------------------------------------------------------------
 

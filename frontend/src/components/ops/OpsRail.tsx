@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import type {
   MaintenanceChannelSummary,
   MaintenanceJob,
@@ -28,6 +28,7 @@ interface OpsRailProps {
   onOpenTasks: () => void;
   onOpenSite: (siteId: number) => void;
   onFilterAttention: () => void;
+  footer?: ReactNode;
 }
 
 function CurrentRun({
@@ -397,6 +398,7 @@ export default function OpsRail(props: OpsRailProps) {
         onOpenSite={props.onOpenSite}
         onFilterAttention={props.onFilterAttention}
       />
+      {props.footer}
     </aside>
   );
 }

@@ -64,6 +64,7 @@ def _isolate_maintenance_dependencies(monkeypatch):
     """维护任务及其测试只能使用测试库，事件不发送到开发环境。"""
     from app.api import sites, videos_admin, videos_cleanup
     from app.api.videos import common as videos_common
+    from app.services.enrichment import service as enrichment_service
     from app.services.operations import scheduler
     from app.services.sites import site_deleter
     from app.services.operations.maintenance import maintenance_coordinator
@@ -71,6 +72,8 @@ def _isolate_maintenance_dependencies(monkeypatch):
 
     for module in (sites, videos_common, videos_admin, videos_cleanup, scheduler, site_deleter):
         monkeypatch.setattr(module, "async_session_factory", async_session_factory)
+    # 补全服务也只在测试库读写，避免测试触发真实补全写开发库
+    monkeypatch.setattr(enrichment_service, "async_session_factory", async_session_factory)
     videos_common._hidden_cache = None
     videos_common._hidden_stale = True
     videos_common._hidden_backoff_until = 0.0

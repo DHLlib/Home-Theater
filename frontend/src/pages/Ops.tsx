@@ -18,6 +18,7 @@ import ActionSheet, {
 import CrawlLogs from "../components/ops/CrawlLogs";
 import OpsDrawer from "../components/ops/OpsDrawer";
 import OpsRail from "../components/ops/OpsRail";
+import EnrichmentPanel from "../components/ops/EnrichmentPanel";
 import { CleanupAction, SiteActions } from "../components/ops/OpsActions";
 import SiteManifest from "../components/ops/SiteManifest";
 import SiteOpsSheet from "../components/ops/SiteOpsSheet";
@@ -49,6 +50,7 @@ import {
   probeSitesBatch,
 } from "../api/sites";
 import { getCrawlerStats } from "../api/videos";
+import { getEnrichmentStats } from "../api/system";
 import {
   MAINTENANCE_JOBS_KEY,
   MAINTENANCE_OVERVIEW_KEY,
@@ -153,6 +155,12 @@ export default function Ops() {
     queryKey: ["crawler-stats"],
     queryFn: getCrawlerStats,
     staleTime: 60_000,
+  });
+  const enrichmentQuery = useQuery({
+    queryKey: ["enrichment-stats"],
+    queryFn: getEnrichmentStats,
+    staleTime: 10_000,
+    refetchInterval: 15_000,
   });
 
   const sites = sitesQuery.data ?? [];
@@ -822,6 +830,14 @@ export default function Ops() {
             onOpenTasks={() => setDrawer("tasks")}
             onOpenSite={setSheetSiteId}
             onFilterAttention={showAttention}
+            footer={
+              <EnrichmentPanel
+                stats={enrichmentQuery.data}
+                loading={enrichmentQuery.isLoading}
+                error={enrichmentQuery.isError}
+                onRetry={() => void enrichmentQuery.refetch()}
+              />
+            }
           />
         </div>
       </div>

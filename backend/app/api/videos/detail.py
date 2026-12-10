@@ -35,6 +35,7 @@ from app.services.catalog.aggregator import (
 )
 from app.services.catalog.episode_suffixes import normalize_detail_episode_suffixes
 from app.services.catalog.video_query import hidden_keep_clauses
+from app.services.enrichment import maybe_enqueue
 from app.services.playback.parser import parse_episodes
 from app.services.sources.source_client import SourceClient
 
@@ -238,6 +239,10 @@ async def video_detail(
             hidden_query = hidden_query.where(AggregatedVideoV3.year == req.year)
         if await db.scalar(hidden_query.limit(1)) is not None:
             raise HTTPException(status_code=404, detail="video not found")
+
+    # 后台静默补全：只入队，不 await；失败静默，不影响详情契约
+    if req.title:
+        maybe_enqueue(req.title, req.year)
 
     # 回退：sources 为空时按 title+year 查 VideoCache 补全（保留既有契约）
     sources = req.sources

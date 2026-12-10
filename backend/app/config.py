@@ -29,6 +29,15 @@ class Settings(BaseSettings):
     sse_heartbeat_interval: int = 30
     play_cache_ttl_seconds: int = 7 * 24 * 3600  # 7 天
 
+    # TMDB 后台静默补全（可选；key 为空则完全禁用）。
+    # base 用 api.tmdb.org：api.themoviedb.org 在部分网络环境下被 DNS 污染。
+    tmdb_api_key: str = ""
+    tmdb_api_base: str = "https://api.tmdb.org/3"
+    tmdb_image_base: str = "https://media.themoviedb.org/t/p"
+    tmdb_enrich_enabled: bool = True
+    tmdb_enrich_rps: float = 6.0
+    tmdb_auto_initial_scan: bool = True
+
     # 分类映射读路径：true 走数据库中间表，false 回退 JSON
     # 分类映射已改为按站点手动挂载，旧 USE_CATEGORY_MAPPING_TABLE 不再读取。
 
