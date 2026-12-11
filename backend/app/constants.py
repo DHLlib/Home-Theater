@@ -151,7 +151,6 @@ TMDB_MATCH_ALIAS_CONFIDENCE = 0.90   # 经 alternative_titles 校验后的置信
 TMDB_MATCH_TTL_DAYS = 180            # 匹配结果有效期，过期重新匹配
 TMDB_ENRICH_QUEUE_MAX = 500          # 内存队列上限，满了直接丢弃（静默）
 TMDB_SCAN_BATCH = 200                # 库内扫描每次读取的候选数
-TMDB_SCAN_CONCURRENCY = 3            # 扫描并发处理条数（受 rps 限速约束）
 TMDB_SCAN_STATE_KEY = "enrichment_scan_state"
 TMDB_INITIAL_SCAN_DONE_KEY = "enrichment_initial_scan_done"
 TMDB_CIRCUIT_FAILURES = 5            # 连续失败多少次熔断

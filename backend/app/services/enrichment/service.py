@@ -28,7 +28,6 @@ from app.constants import (
     TMDB_MATCH_TTL_DAYS,
     TMDB_MAX_QUERIES_PER_VIDEO,
     TMDB_SCAN_BATCH,
-    TMDB_SCAN_CONCURRENCY,
     TMDB_SCAN_STATE_KEY,
     TMDB_SKIP_TYPE_KEYWORDS,
 )
@@ -365,6 +364,7 @@ async def _scan_loop(min_sources: int, limit: int, after_id: int) -> None:
     processed = 0
     cursor = after_id
     consecutive_failures = 0
+    concurrency = max(1, min(10, settings.tmdb_scan_concurrency))
     try:
         if client is None:
             state.update(state="failed", error="补全 worker 未运行")
@@ -386,11 +386,11 @@ async def _scan_loop(min_sources: int, limit: int, after_id: int) -> None:
                 state["state"] = "done"
                 break
 
-            for start in range(0, len(rows), TMDB_SCAN_CONCURRENCY):
+            for start in range(0, len(rows), concurrency):
                 if cancel.is_set():
                     state["state"] = "stopped"
                     break
-                chunk = rows[start : start + TMDB_SCAN_CONCURRENCY]
+                chunk = rows[start : start + concurrency]
                 results = await asyncio.gather(
                     *(_scan_item(client, row) for row in chunk),
                     return_exceptions=True,
