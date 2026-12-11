@@ -807,7 +807,9 @@ async def accel_segment(
                 headers=passthrough,
             )
 
-        content, content_type = await get_segment(url, headers, concurrency)
+        content, content_type = await get_segment(
+            url, headers, concurrency, chunked=(i == 0)
+        )
     except Exception as exc:  # noqa: BLE001
         raise external_error("分片拉取失败", {"reason": str(exc)})
 

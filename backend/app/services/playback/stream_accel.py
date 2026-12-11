@@ -34,6 +34,8 @@ DEFAULT_LEVEL = "2"
 
 CACHE_MAX_BYTES = 300 * 1024 * 1024
 CACHE_TTL_SECONDS = 600
+CHUNK_THRESHOLD_BYTES = 128 * 1024  # 小分片不值得切块，探测+分块的额外请求反而更慢
+MAX_CHUNKS = 8
 
 _playlists: "OrderedDict[str, Playlist]" = OrderedDict()
 _segments: "OrderedDict[str, Segment]" = OrderedDict()
@@ -233,22 +235,35 @@ async def _fetch_segment_once(
     raise RuntimeError("unreachable")
 
 
+def _consume_task_error(task: asyncio.Task) -> None:
+    """预取任务没人 await 时也要取走异常，避免 "Task exception was never retrieved"。"""
+    if task.cancelled():
+        return
+    task.exception()
+
+
 def _start_fetch(
-    url: str, headers: dict[str, str], concurrency: int
+    url: str, headers: dict[str, str], concurrency: int, chunked: bool = False
 ) -> asyncio.Task:
     """在途下载去重：同一分片只下一次，客户端请求和预取共享结果。"""
 
     async def run() -> tuple[bytes, str]:
         try:
-            content, content_type = await _fetch_segment_once(
-                url, headers, concurrency
-            )
+            if chunked:
+                content, content_type = await _fetch_segment_chunked(
+                    url, headers, concurrency
+                )
+            else:
+                content, content_type = await _fetch_segment_once(
+                    url, headers, concurrency
+                )
             _cache_put(url, content, content_type)
             return content, content_type
         finally:
             _inflight.pop(url, None)
 
     task = asyncio.create_task(run())
+    task.add_done_callback(_consume_task_error)
     _inflight[url] = task
     return task
 
@@ -258,6 +273,7 @@ async def get_segment(
     headers: dict[str, str],
     concurrency: int,
     byte_range: str | None = None,
+    chunked: bool = False,
 ) -> tuple[bytes, str]:
     if byte_range:
         return await _fetch_segment_once(url, headers, concurrency, byte_range)
@@ -273,46 +289,51 @@ async def get_segment(
         except Exception:  # noqa: BLE001
             pass
 
-    return await _start_fetch(url, headers, concurrency)
+    return await _start_fetch(url, headers, concurrency, chunked=chunked)
 
 
 async def _fetch_segment_chunked(
     url: str,
     headers: dict[str, str],
     concurrency: int,
-    chunks: int = 4,
+    chunks: int | None = None,
 ) -> tuple[bytes, str]:
     """大分片按 Range 切块并行拉：单连接被限速时，首片从 ~4s 降到 ~1s。"""
-    probe = await _fetch_segment_once(url, headers, concurrency, "bytes=0-0")
-    content_type = probe[1]
-    # 上游不支持 Range（回 200 整片）就直接用探测结果
-    if len(probe[0]) > 1024:
-        return probe
+    sem = _get_semaphore(concurrency)
     client = _shared_client()
-    head = await client.get(url, headers={**headers, "Range": "bytes=0-0"})
-    content_range = head.headers.get("content-range", "")
+    async with sem:
+        probe = await client.get(url, headers={**headers, "Range": "bytes=0-0"})
+
+    content_type = probe.headers.get("content-type", "video/mp2t")
+    if probe.status_code == 200:
+        # 上游忽略 Range，探测请求已经拿回整片
+        return probe.content, content_type
+
+    content_range = probe.headers.get("content-range", "")
     total = 0
-    if "/" in content_range:
+    if probe.status_code == 206 and "/" in content_range:
         try:
             total = int(content_range.rsplit("/", 1)[1])
         except ValueError:
             total = 0
-    if total <= 0 or head.status_code != 206:
+    if total <= CHUNK_THRESHOLD_BYTES:
         return await _fetch_segment_once(url, headers, concurrency)
 
-    chunk_size = max(total // chunks, 1)
-    ranges = []
-    for index in range(chunks):
+    count = chunks or min(MAX_CHUNKS, max(2, concurrency // 2))
+    count = min(count, total)
+    chunk_size = max(total // count, 1)
+    ranges: list[tuple[int, int]] = []
+    for index in range(count):
         start = index * chunk_size
-        end = total - 1 if index == chunks - 1 else min(start + chunk_size, total) - 1
+        end = total - 1 if index == count - 1 else min(start + chunk_size, total) - 1
         if start > end:
             break
-        ranges.append((index, start, end))
+        ranges.append((start, end))
 
     results = await asyncio.gather(
         *(
             _fetch_segment_once(url, headers, concurrency, f"bytes={start}-{end}")
-            for _, start, end in ranges
+            for start, end in ranges
         ),
         return_exceptions=True,
     )
@@ -336,19 +357,7 @@ def prefetch_first_segments(
         url = playlist.segments[index]
         if url in _segments or url in _inflight:
             continue
-
-        async def run(target: str = url) -> None:
-            try:
-                content, content_type = await _fetch_segment_once(
-                    target, headers, concurrency
-                )
-                _cache_put(target, content, content_type)
-            except Exception:  # noqa: BLE001
-                logger.debug("起播预取失败: %s", target, exc_info=True)
-            finally:
-                _inflight.pop(target, None)
-
-        _inflight[url] = asyncio.create_task(run())
+        _start_fetch(url, headers, concurrency, chunked=True)
 
 
 def prefetch_segments(
