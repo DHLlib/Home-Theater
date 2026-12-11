@@ -1,0 +1,356 @@
+.explore-page {
+  position: relative;
+  /* 抵消桌面端 main 的 24px 内边距，让画布真正铺满视口（不产生页面滚动） */
+  margin: -24px;
+  height: calc(100dvh - var(--top-nav-height));
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at 50% 38%, rgba(74, 222, 128, 0.07), transparent 58%),
+    radial-gradient(ellipse at 80% 80%, rgba(59, 130, 246, 0.05), transparent 55%),
+    var(--bg);
+}
+
+.explore-stage {
+  position: absolute;
+  inset: 0;
+}
+
+.explore-topbar {
+  position: absolute;
+  top: 18px;
+  left: 22px;
+  z-index: 3;
+  width: min(520px, calc(100% - 44px));
+}
+
+.explore-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.explore-back {
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 17px;
+  cursor: pointer;
+  transition: color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.explore-back:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-hover);
+}
+
+.explore-back:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.explore-input {
+  flex: 1;
+  height: 42px;
+  padding: 0 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13.5px;
+  outline: none;
+}
+
+.explore-input::placeholder {
+  color: var(--text-muted);
+}
+
+.explore-input:focus {
+  border-color: var(--border-hover);
+}
+
+.explore-searching {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  font-size: 11px;
+  pointer-events: none;
+}
+
+.explore-results {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  max-height: 420px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-elevated);
+  box-shadow: 0 30px 60px -24px rgba(0, 0, 0, 0.7);
+}
+
+.explore-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.explore-result:hover,
+.explore-result:focus-visible {
+  background: var(--bg-surface);
+  outline: none;
+}
+
+.explore-result-poster {
+  flex: none;
+  width: 34px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--bg-surface);
+}
+
+.explore-result-poster img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.explore-result-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.explore-result-text strong {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explore-result-text span {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.explore-no-result {
+  padding: 14px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+.explore-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 80px 24px 120px;
+  text-align: center;
+}
+
+.explore-empty-kicker {
+  margin: 0;
+  color: var(--primary);
+  font-size: 11px;
+  letter-spacing: 0.16em;
+}
+
+.explore-empty h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: clamp(24px, 3.2vw, 40px);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.explore-empty > p {
+  max-width: 520px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.explore-examples {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.explore-example {
+  padding: 7px 14px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.explore-example:hover {
+  color: var(--text-primary);
+  border-color: var(--border-hover);
+}
+
+.explore-card {
+  position: absolute;
+  left: 22px;
+  bottom: 22px;
+  z-index: 2;
+  width: 316px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+  backdrop-filter: blur(8px);
+}
+
+.explore-card-kicker {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+}
+
+.explore-card h2 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 6px 0 0;
+  color: var(--text-primary);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.explore-card h2 span {
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.explore-card-meta {
+  margin: 5px 0 0;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.explore-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 9px 0 0;
+}
+
+.explore-card-tags span {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+}
+
+.explore-card-note {
+  margin: 10px 0 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.explore-legend {
+  position: absolute;
+  right: 22px;
+  bottom: 22px;
+  z-index: 2;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.explore-loading,
+.explore-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.explore-error {
+  color: var(--text-secondary);
+}
+
+.explore-error strong {
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.explore-error button {
+  margin-top: 4px;
+  padding: 7px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+@media (max-width: 900px) {
+  .explore-page {
+    margin: 0;
+    height: calc(100dvh - var(--top-nav-height) - 64px);
+  }
+
+  .explore-topbar {
+    top: 12px;
+    left: 12px;
+    width: calc(100% - 24px);
+  }
+
+  .explore-card {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: auto;
+  }
+
+  .explore-legend {
+    display: none;
+  }
+
+  .explore-empty {
+    padding: 60px 18px 96px;
+  }
+}

@@ -1,0 +1,102 @@
+import pytest
+
+from app.models import AggregatedVideoV3, VideoMetaExternal
+from app.services.discovery.relations import related_for_video
+from app.services.enrichment.service import work_key
+
+
+def _video(title: str, year: int | None, sources: int = 1) -> AggregatedVideoV3:
+    return AggregatedVideoV3(
+        title=title,
+        year=year,
+        norm_title=title.lower(),
+        source_count=sources,
+        poster_url=f"https://img.test/{title}.jpg",
+    )
+
+
+def _meta(
+    video: AggregatedVideoV3,
+    *,
+    keywords: list[str] | None = None,
+    genres: list[str] | None = None,
+    collection_id: int | None = None,
+    collection_name: str | None = None,
+    popularity: float = 10.0,
+) -> VideoMetaExternal:
+    return VideoMetaExternal(
+        provider="tmdb",
+        work_key=work_key(video.norm_title, video.year),
+        external_id=str(abs(hash(video.title)) % 100000),
+        media_type="movie",
+        title_zh=video.title,
+        year=video.year,
+        keywords=keywords,
+        genres=genres,
+        collection_id=collection_id,
+        collection_name=collection_name,
+        popularity=popularity,
+    )
+
+
+@pytest.mark.asyncio
+async def test_related_orders_by_signals_and_drops_weak_edges(db_session) -> None:
+    seed = _video("沙丘2", 2024, sources=4)
+    same_collection = _video("沙丘", 2021, sources=3)
+    same_keyword = _video("流浪地球", 2019, sources=2)
+    weak_genre = _video("某剧情片", 2020)
+    single_genre = _video("只有类型", 2022)
+    db_session.add_all([seed, same_collection, same_keyword, weak_genre, single_genre])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            _meta(
+                seed,
+                keywords=["desert", "space"],
+                genres=["科幻", "冒险"],
+                collection_id=10,
+                collection_name="沙丘",
+                popularity=50,
+            ),
+            _meta(
+                same_collection,
+                keywords=["desert", "space"],
+                genres=["科幻"],
+                collection_id=10,
+                collection_name="沙丘",
+            ),
+            _meta(same_keyword, keywords=["space"], genres=["科幻", "冒险"]),
+            _meta(weak_genre, keywords=[], genres=["剧情"]),
+            _meta(single_genre, keywords=[], genres=["科幻"]),
+        ]
+    )
+    await db_session.commit()
+
+    result = await related_for_video(db_session, seed.id, limit=10)
+
+    assert result["seed"]["matched"] is True
+    assert result["seed"]["collection"] == "沙丘"
+    titles = [node["title"] for node in result["nodes"]]
+    assert titles == ["沙丘", "流浪地球"]
+    assert result["nodes"][0]["same_collection"] is True
+    assert result["nodes"][0]["score"] > result["nodes"][1]["score"]
+    assert result["nodes"][0]["shared_keywords"] == ["desert", "space"]
+
+
+@pytest.mark.asyncio
+async def test_unmatched_seed_returns_empty_graph(db_session) -> None:
+    seed = _video("没有 TMDB 记录", 2020)
+    db_session.add(seed)
+    await db_session.commit()
+
+    result = await related_for_video(db_session, seed.id, limit=10)
+
+    assert result["seed"]["matched"] is False
+    assert result["nodes"] == []
+
+
+@pytest.mark.asyncio
+async def test_unknown_video_raises(db_session) -> None:
+    with pytest.raises(LookupError):
+        await related_for_video(db_session, 999999, limit=10)

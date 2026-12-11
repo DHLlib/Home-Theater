@@ -24,6 +24,7 @@ function ThemeToggle() {
 
 const PRIMARY_LINKS = [{ to: "/", label: "首页", end: true }];
 const SECONDARY_LINKS = [
+  { to: "/explore", label: "探索" },
   { to: "/favorites", label: "收藏" },
   { to: "/progress", label: "最近" },
   { to: "/ops", label: "运维" },

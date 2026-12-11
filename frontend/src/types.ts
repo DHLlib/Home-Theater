@@ -687,6 +687,36 @@ export interface SystemCategoryTreeItem {
 
 // ===== 元数据补全（运维页） =====
 
+export interface DiscoverySeed {
+  id: number;
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  source_count: number;
+  matched: boolean;
+  genres: string[];
+  keywords: string[];
+  collection: string | null;
+}
+
+export interface DiscoveryNode {
+  id: number;
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  source_count: number;
+  score: number;
+  shared_keywords: string[];
+  shared_genres: string[];
+  same_collection: boolean;
+  genres: string[];
+}
+
+export interface DiscoveryRelated {
+  seed: DiscoverySeed;
+  nodes: DiscoveryNode[];
+}
+
 export interface EnrichmentSessionStats {
   matched: number;
   missed: number;

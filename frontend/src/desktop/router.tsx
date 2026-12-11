@@ -10,6 +10,7 @@ const Downloads = lazy(() => import("../pages/Downloads"));
 const Favorites = lazy(() => import("../pages/Favorites"));
 const Progress = lazy(() => import("../pages/Progress"));
 const Ops = lazy(() => import("../pages/Ops"));
+const Explore = lazy(() => import("../pages/Explore"));
 const Settings = lazy(() => import("../pages/Settings"));
 
 export const router = createBrowserRouter([
@@ -25,6 +26,7 @@ export const router = createBrowserRouter([
       { path: "favorites", element: <Favorites /> },
       { path: "progress", element: <Progress /> },
       { path: "ops", element: <Ops /> },
+      { path: "explore", element: <Explore /> },
       { path: "dashboard", element: <Navigate to="/ops" replace /> },
       { path: "settings", element: <Settings /> },
     ],

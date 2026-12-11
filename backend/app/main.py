@@ -12,6 +12,7 @@ from starlette.responses import Response
 
 from app.api import (
     category_settings,
+    discovery,
     downloads,
     favorites,
     maintenance,
@@ -523,6 +524,38 @@ async def _ensure_enrichment_schema() -> None:
         )
 
 
+async def _ensure_relation_indexes() -> None:
+    """探索页相关性查询索引：数组重叠 + 聚合表 work_key 反查（幂等）。"""
+    from sqlalchemy import text
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_meta_keywords_gin "
+                "ON video_meta_external USING gin (keywords)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_meta_genres_gin "
+                "ON video_meta_external USING gin (genres)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_meta_collection "
+                "ON video_meta_external (collection_id)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_agg_work_key_expr "
+                "ON aggregated_videos "
+                "((norm_title || chr(31) || coalesce(year::text, '')))"
+            )
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
@@ -533,6 +566,7 @@ async def lifespan(app: FastAPI):
     await check_db_connection()
     await _ensure_enrichment_schema()
     await init_db()
+    await _ensure_relation_indexes()
     # 重启前遗留的 running 补全任务恢复为 interrupted（在调度器启动前完成）
     await fill_status_tracker.recover_interrupted(async_session_factory)
     # 统一维护任务同理：queued/running 的遗留任务标记 interrupted
@@ -760,6 +794,7 @@ app.include_router(system_categories.router, prefix="/api")
 app.include_router(category_settings.router, prefix="/api")
 app.include_router(maintenance.router, prefix="/api")
 app.include_router(system.router, prefix="/api")
+app.include_router(discovery.router, prefix="/api")
 
 
 @app.get("/api/health")
