@@ -697,6 +697,8 @@ export interface EnrichmentSessionStats {
 export interface EnrichmentDbStats {
   matched_total: number;
   matched_24h: number;
+  aggregated_total: number;
+  unmatched_total: number;
   by_media_type: Record<string, number>;
   avg_confidence: number | null;
   last_matched_at: string | null;

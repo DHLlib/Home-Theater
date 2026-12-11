@@ -46,7 +46,7 @@ export default function EnrichmentPanel({
     );
   }
 
-  const { db, session } = stats;
+  const { db } = stats;
   const state = stats.auth_failed
     ? { text: "密钥无效，已停用", tone: "is-danger" }
     : !stats.enabled
@@ -73,33 +73,22 @@ export default function EnrichmentPanel({
 
       <dl className="ops-enrich-facts">
         <div>
+          <dt>已聚合</dt>
+          <dd>{formatNumber(db.aggregated_total)}</dd>
+        </div>
+        <div>
           <dt>已匹配</dt>
           <dd>{formatNumber(db.matched_total)}</dd>
         </div>
         <div>
-          <dt>近 24 小时</dt>
-          <dd>{formatNumber(db.matched_24h)}</dd>
+          <dt>未匹配</dt>
+          <dd>{formatNumber(db.unmatched_total)}</dd>
         </div>
         <div>
           <dt>未命中</dt>
           <dd>{formatNumber(db.miss_total)}</dd>
         </div>
-        <div>
-          <dt>队列 / 等待</dt>
-          <dd>
-            {formatNumber(stats.queue_size)} / {formatNumber(stats.pending)}
-          </dd>
-        </div>
       </dl>
-
-      <p className="ops-enrich-note">
-        本次运行：命中 {formatNumber(session.matched)} · 未命中{" "}
-        {formatNumber(session.missed)} · 跳过 {formatNumber(session.skipped)} ·
-        异常 {formatNumber(session.errors)}
-        {db.avg_confidence != null && (
-          <> · 平均置信度 {db.avg_confidence.toFixed(2)}</>
-        )}
-      </p>
 
       {reasons && <p className="ops-enrich-note">未命中原因：{reasons}</p>}
 

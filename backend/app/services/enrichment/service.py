@@ -919,9 +919,15 @@ async def db_stats(db) -> dict:
         .where(miss_scope)
         .group_by(VideoEnrichmentMiss.reason)
     )
+    aggregated_total = await db.scalar(
+        select(func.count()).select_from(AggregatedVideoV3)
+    ) or 0
+
     return {
         "matched_total": matched_total,
         "matched_24h": matched_24h,
+        "aggregated_total": aggregated_total,
+        "unmatched_total": max(0, aggregated_total - matched_total - miss_total),
         "by_media_type": {row[0]: row[1] for row in media_rows.all()},
         "avg_confidence": round(float(avg_confidence), 3)
         if avg_confidence is not None
