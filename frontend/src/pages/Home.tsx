@@ -96,9 +96,17 @@ export default function Home() {
   );
 
   // F5/浏览器刷新后恢复滚动位置：等虚拟列表把内容高度撑起来再滚，
-  // 否则浏览器的默认恢复会被夹到顶部
+  // 否则浏览器的默认恢复会被夹到顶部。
+  // detail 是详情弹窗的临时参数，不能算进滚动上下文，否则每次开弹窗都会
+  // 切到一个新的 key，可能把背景页恢复到上次弹窗时的位置。
+  const scrollKey = useMemo(() => {
+    const params = new URLSearchParams(location.search);
+    params.delete("detail");
+    const query = params.toString();
+    return `home:${location.pathname}${query ? `?${query}` : ""}`;
+  }, [location.pathname, location.search]);
   useScrollRestoration(
-    `home:${location.pathname}${location.search}`,
+    scrollKey,
     sites.length > 0 &&
       (isDefaultView
         ? !homeSectionsLoading

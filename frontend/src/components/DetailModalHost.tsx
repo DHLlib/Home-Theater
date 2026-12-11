@@ -48,6 +48,23 @@ export default function DetailModalHost() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, isMobile]);
 
+  // 桌面模态打开时锁住背景滚动：避免滚轮带着背景页一起走，
+  // 也让滚动位置保存不被弹窗期间的滚动污染。移动端由 vaul 自己锁。
+  useEffect(() => {
+    if (!active || isMobile) return;
+    const scrollbar = window.innerWidth - document.documentElement.clientWidth;
+    const previousOverflow = document.body.style.overflow;
+    const previousPadding = document.body.style.paddingRight;
+    document.body.style.overflow = "hidden";
+    if (scrollbar > 0) {
+      document.body.style.paddingRight = `${scrollbar}px`;
+    }
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.body.style.paddingRight = previousPadding;
+    };
+  }, [active, isMobile]);
+
   // 因「跳转到其它路由」（播放/下载/设置）而关闭：源卡片随旧页面卸载，
   // 共享元素 layoutId 的另一端已消失，若仍走退场动画会卡住。此时直接卸载，不挂 AnimatePresence。
   const navAwayClose =
