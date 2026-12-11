@@ -88,6 +88,8 @@ _scan_state: dict = {
     "error": None,
 }
 _scan_task: asyncio.Task | None = None
+_scan_watchdog_task: asyncio.Task | None = None
+_scan_user_cancelled = False
 _scan_cancel = asyncio.Event()
 
 
@@ -142,7 +144,7 @@ def _enqueue_pair(key: tuple[str, int | None]) -> bool:
 
 
 async def start_worker() -> asyncio.Task | None:
-    global _queue, _worker, _client
+    global _queue, _worker, _client, _scan_watchdog_task
     if not _config_ready():
         logger.info("tmdb 后台补全未启用（缺少 TMDB_API_KEY 或已关闭）")
         return None
@@ -161,6 +163,9 @@ async def start_worker() -> asyncio.Task | None:
     _worker = asyncio.create_task(_worker_loop(), name="tmdb-enrich")
     if settings.tmdb_auto_initial_scan:
         asyncio.create_task(_auto_start_initial_scan(), name="tmdb-auto-scan")
+        _scan_watchdog_task = asyncio.create_task(
+            _scan_watchdog_loop(), name="tmdb-scan-watchdog"
+        )
     logger.info("tmdb 后台补全 worker 已启动 base=%s", settings.tmdb_api_base)
     return _worker
 
@@ -175,7 +180,7 @@ async def _auto_start_initial_scan() -> None:
             done = await db.get(AppConfig, TMDB_INITIAL_SCAN_DONE_KEY)
         if done is not None:
             return
-        resume = _scan_state["state"] in ("interrupted", "stopped")
+        resume = _scan_state["state"] in ("interrupted", "stopped", "failed")
         after_id = _scan_state["cursor"] if resume else 0
         await start_scan(min_sources=1, limit=0, after_id=after_id)
         logger.info("tmdb 初始化扫描已自动启动 after_id=%s", after_id)
@@ -185,8 +190,47 @@ async def _auto_start_initial_scan() -> None:
         logger.exception("tmdb 初始化扫描启动失败")
 
 
+async def _scan_watchdog_loop() -> None:
+    """扫描看门狗：失败/中断后每 10 分钟尝试从游标续跑。"""
+    while True:
+        await asyncio.sleep(600)
+        try:
+            if _scan_user_cancelled:
+                continue
+            if _client is None or _client.disabled or _client.circuit_open:
+                continue
+            if _worker is None or _worker.done():
+                continue
+            if _scan_task is not None and not _scan_task.done():
+                continue
+            async with async_session_factory() as db:
+                done = await db.get(AppConfig, TMDB_INITIAL_SCAN_DONE_KEY)
+            if done is not None:
+                continue
+            after_id = (
+                _scan_state["cursor"]
+                if _scan_state["state"] in ("interrupted", "stopped", "failed")
+                else 0
+            )
+            await start_scan(min_sources=1, limit=0, after_id=after_id)
+            logger.info("扫描看门狗已续跑 after_id=%s", after_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("扫描看门狗异常")
+
+
 async def stop_worker() -> None:
-    global _queue, _worker, _client, _scan_task
+    global _queue, _worker, _client, _scan_task, _scan_watchdog_task
+    watchdog = _scan_watchdog_task
+    _scan_watchdog_task = None
+    if watchdog is not None:
+        watchdog.cancel()
+        try:
+            await watchdog
+        except asyncio.CancelledError:
+            pass
+
     scan = _scan_task
     if scan is not None and not scan.done():
         _scan_cancel.set()
@@ -244,7 +288,7 @@ async def start_scan(
     *, min_sources: int = 2, limit: int = 0, after_id: int | None = None
 ) -> dict:
     """启动库内扫描（进程内后台任务）；已在跑时抛 RuntimeError。"""
-    global _scan_task, _scan_cancel
+    global _scan_task, _scan_cancel, _scan_user_cancelled
     if not _config_ready():
         raise RuntimeError("补全未启用（缺少 TMDB_API_KEY）")
     if _client is None or _worker is None or _worker.done():
@@ -254,6 +298,7 @@ async def start_scan(
 
     start_id = _scan_state["cursor"] if after_id is None else max(after_id, 0)
     now = _utcnow().isoformat(timespec="seconds")
+    _scan_user_cancelled = False
     _scan_cancel = asyncio.Event()
     _scan_state.update(
         {
@@ -288,11 +333,28 @@ async def start_scan(
 
 
 def cancel_scan() -> dict:
+    global _scan_user_cancelled
     if _scan_task is not None and not _scan_task.done():
+        _scan_user_cancelled = True
         _scan_cancel.set()
         if _scan_state["state"] == "running":
             _scan_state["state"] = "stopping"
     return scan_snapshot()
+
+
+async def _scan_item(client: TmdbClient, row) -> str:
+    """单条扫描补全：网络抖动重试一次，仍失败则本轮记 failed。"""
+    video_id, norm, year, title = row
+    for attempt in range(2):
+        try:
+            return await enrich_video(video_id, norm, year, title, client)
+        except TmdbAuthError:
+            raise
+        except TmdbUnavailable:
+            if attempt == 1:
+                raise
+            await asyncio.sleep(3.0)
+    return "failed"
 
 
 async def _scan_loop(min_sources: int, limit: int, after_id: int) -> None:
@@ -302,6 +364,7 @@ async def _scan_loop(min_sources: int, limit: int, after_id: int) -> None:
     cancel = _scan_cancel
     processed = 0
     cursor = after_id
+    consecutive_failures = 0
     try:
         if client is None:
             state.update(state="failed", error="补全 worker 未运行")
@@ -329,26 +392,26 @@ async def _scan_loop(min_sources: int, limit: int, after_id: int) -> None:
                     break
                 chunk = rows[start : start + TMDB_SCAN_CONCURRENCY]
                 results = await asyncio.gather(
-                    *(
-                        enrich_video(video_id, norm, year, title, client)
-                        for video_id, norm, year, title in chunk
-                    ),
+                    *(_scan_item(client, row) for row in chunk),
                     return_exceptions=True,
                 )
 
-                fatal: str | None = None
                 for (video_id, _norm, _year, _title), result in zip(chunk, results):
                     if isinstance(result, TmdbAuthError):
-                        fatal = "TMDB 密钥无效"
+                        state.update(state="failed", error="tmdb_auth")
+                        return
+                    if isinstance(result, TmdbUnavailable):
                         status = "failed"
-                    elif isinstance(result, TmdbUnavailable):
-                        fatal = f"TMDB 暂不可用：{result}"
-                        status = "failed"
+                        consecutive_failures += 1
                     elif isinstance(result, Exception):
-                        logger.error("扫描补全失败 video_id=%s err=%s", video_id, result)
+                        logger.error(
+                            "扫描补全失败 video_id=%s err=%s", video_id, result
+                        )
                         status = "failed"
+                        consecutive_failures += 1
                     else:
                         status = result
+                        consecutive_failures = 0
 
                     key = (
                         status
@@ -366,8 +429,9 @@ async def _scan_loop(min_sources: int, limit: int, after_id: int) -> None:
                         state["state"] = "done"
                         break
 
-                if fatal is not None:
-                    state.update(state="failed", error=fatal)
+                if consecutive_failures >= 20:
+                    state.update(state="stopped", error="tmdb_unavailable")
+                    logger.warning("tmdb 连续失败 20 次，扫描暂停，等待看门狗重试")
                     return
                 if state["state"] == "done":
                     break
@@ -438,7 +502,7 @@ async def _restore_scan_state() -> None:
                 _scan_state[key] = data[key]
         if _scan_state["state"] in ("running", "stopping"):
             _scan_state["state"] = "interrupted"
-            _scan_state["error"] = "服务重启，扫描已中断"
+            _scan_state["error"] = "restarted"
         logger.info(
             "已恢复扫描状态 state=%s cursor=%s",
             _scan_state["state"],

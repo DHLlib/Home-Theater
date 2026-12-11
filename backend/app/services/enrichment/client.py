@@ -119,6 +119,12 @@ class TmdbClient:
             try:
                 response = await self._http.get(path, params=params)
             except httpx.HTTPError as exc:
+                # 超时/连接重置在长任务里很常见，重试两次再报错；
+                # 否则一次 10 秒超时就会打死整轮扫描。
+                if attempt < 2:
+                    attempt += 1
+                    await asyncio.sleep(1.5 * attempt)
+                    continue
                 self._record_failure()
                 raise TmdbUnavailable(f"{path}: {type(exc).__name__}") from exc
 

@@ -354,6 +354,64 @@ async def test_scan_loop_completes_and_counts(db_session, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_scan_survives_transient_unavailable(db_session, monkeypatch) -> None:
+    from app.services.enrichment import service
+    from app.services.enrichment.client import TmdbUnavailable
+
+    class _AliveWorker:
+        def done(self) -> bool:
+            return False
+
+    async def fake_count(_db, *, min_sources: int) -> int:
+        return 2
+
+    async def fake_candidates(_db, *, after_id: int, limit: int, min_sources: int):
+        return (
+            []
+            if after_id >= 2
+            else [(1, "甲", 2020, "甲片"), (2, "乙", 2021, "乙片")]
+        )
+
+    async def fake_enrich(video_id: int, _norm, _year, _title, _client) -> str:
+        if video_id == 1:
+            raise TmdbUnavailable("/search/multi: ReadTimeout")
+        return "matched"
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(service, "count_candidates", fake_count)
+    monkeypatch.setattr(service, "scan_candidates", fake_candidates)
+    monkeypatch.setattr(service, "enrich_video", fake_enrich)
+    monkeypatch.setattr(service.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(service, "_client", object())
+    monkeypatch.setattr(service, "_worker", _AliveWorker())
+
+    try:
+        await service.start_scan(min_sources=1, limit=0)
+        task = service._scan_task
+        assert task is not None
+        await task
+
+        # 单条超时只记 failed，不应打断整轮扫描
+        assert service._scan_state["state"] == "done"
+        assert service._scan_state["matched"] == 1
+        assert service._scan_state["failed"] == 1
+        assert service._scan_state["cursor"] == 2
+    finally:
+        service._client = None
+        service._worker = None
+        service._scan_task = None
+        service._scan_state.update(
+            {
+                "state": "idle", "cursor": 0, "processed": 0, "matched": 0,
+                "missed": 0, "skipped": 0, "cached": 0, "failed": 0,
+                "total": 0, "error": None,
+            }
+        )
+
+
+@pytest.mark.asyncio
 async def test_enrich_by_id_cached_and_skipped(db_session) -> None:
     from app.models import AggregatedSource, AggregatedVideoV3, Site
 
