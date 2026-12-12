@@ -28,6 +28,17 @@ EDITION_RE = re.compile(
 )
 FULL_BRACKET_RE = re.compile(r"^[\(（\[【](.{1,80})[\)）\]】]$")
 
+# 解说、预告、花絮是独立视频，不是原片，不能拿去和 TMDB 正片匹配
+NON_WORK_TITLE_PATTERN = (
+    r"影视解说|电影解说|预告片|花絮|速看|混剪|"
+    r"[【\[\(（]解说[】\]\)）]|解说\s*$"
+)
+NON_WORK_TITLE_RE = re.compile(NON_WORK_TITLE_PATTERN)
+
+
+def is_non_work_title(title: str) -> bool:
+    return bool(NON_WORK_TITLE_RE.search(title or ""))
+
 BRACKET_RE = re.compile(r"[\(（\[【]([^\)）\]】]{1,24})[\)）\]】]")
 EXPLAIN_RE = re.compile(r"[\[\(【（]?\s*(影视解说|电影解说|解说|预告片|花絮|速看)\s*[\]\)】）]?")
 EPISODE_RE = re.compile(r"(?:更新至|第)\s*\d+\s*(?:集|话|期)|全\s*\d+\s*集")

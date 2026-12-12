@@ -99,6 +99,7 @@ Two-level system categories: top-level categories only group things; only leaf c
 - works are identified by a stable `work_key` (`norm_title + year`), so changing aggregated row ids does not trigger re-enrichment;
 - the initial full scan starts automatically and is resumable; newly aggregated works are enqueued automatically;
 - stores genres, keywords, collection, a Chinese overview, plus TMDB **person IDs** and localized names for cast/director;
+- recaps, trailers and bonus clips are not matched against the original film, so they cannot inherit its TMDB metadata;
 - people relevance matches by person ID, so Chinese/English names and translations do not matter; local actor names are only a fallback for works without credits;
 - without `TMDB_API_KEY` enrichment disables itself; core features keep working.
 

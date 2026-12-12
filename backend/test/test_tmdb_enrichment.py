@@ -17,6 +17,7 @@ from app.services.enrichment.matcher import (
     acceptance,
     build_queries,
     clean_title,
+    is_non_work_title,
     matches_alias,
     normalize,
     pick_best,
@@ -59,6 +60,12 @@ def test_query_variants_adds_colon_prefix() -> None:
     variants = query_variants("【复仇者联盟4：终局之战加长彩蛋版】")
     assert variants[0] == "复仇者联盟4：终局之战"
     assert "复仇者联盟4" in variants
+
+
+def test_non_work_titles_are_not_enriched() -> None:
+    assert is_non_work_title("无间道【影视解说】")
+    assert is_non_work_title("复仇者联盟4预告片")
+    assert not is_non_work_title("解说员")
 
 
 def test_query_variants_handles_season_and_region_prefix() -> None:

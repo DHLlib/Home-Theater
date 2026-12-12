@@ -46,11 +46,13 @@ from app.services.catalog.aggregator import normalize_title
 
 from .client import TmdbAuthError, TmdbClient, TmdbError, TmdbUnavailable
 from .matcher import (
+    NON_WORK_TITLE_PATTERN,
     Candidate,
     Query,
     acceptance,
     build_queries,
     candidate_year,
+    is_non_work_title,
     matches_alias,
     normalize,
     pick_best,
@@ -567,6 +569,10 @@ async def _enrich_resolved(
 ) -> str:
     key = work_key(norm, year)
     async with async_session_factory() as db:
+        if is_non_work_title(title):
+            await _record_miss(db, video_id, key, title, year, "skipped")
+            await db.commit()
+            return "skipped"
         existing = await db.scalar(
             select(VideoExternalId).where(
                 VideoExternalId.provider == PROVIDER,
@@ -661,6 +667,7 @@ def _candidate_conditions(min_sources: int) -> list:
         AggregatedVideoV3.source_count >= min_sources,
         not_(fresh_match),
         enrichable_source,
+        not_(AggregatedVideoV3.title.op("~")(NON_WORK_TITLE_PATTERN)),
     ]
 
 
