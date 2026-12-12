@@ -35,11 +35,13 @@ async def backfill_site(
     max_pages: int,
     rps: float,
     dry_run: bool,
-) -> tuple[int, int]:
+    start_page: int = 1,
+) -> tuple[int, int, int | None]:
     base = site.base_url.rstrip("/") + "/"
     updated = 0
     scanned = 0
-    page = 1
+    page = max(start_page, 1)
+    failures = 0
     async with httpx.AsyncClient(timeout=25, follow_redirects=True) as client:
         while max_pages <= 0 or page <= max_pages:
             started = time.perf_counter()
@@ -51,8 +53,13 @@ async def backfill_site(
                 )
                 payload = response.json()
             except Exception as exc:  # noqa: BLE001
-                print(f"  page {page} 失败: {type(exc).__name__}")
-                break
+                failures += 1
+                if failures < 3:
+                    await asyncio.sleep(2 * failures)
+                    continue
+                print(f"  page {page} 连续失败: {type(exc).__name__}")
+                return scanned, updated, page
+            failures = 0
             items = payload.get("list") or []
             if not items:
                 break
@@ -93,7 +100,7 @@ async def backfill_site(
             delay = 1.0 / max(rps, 0.1) - (time.perf_counter() - started)
             if delay > 0:
                 await asyncio.sleep(delay)
-    return scanned, updated
+    return scanned, updated, None
 
 
 async def main() -> None:
@@ -102,6 +109,7 @@ async def main() -> None:
     parser.add_argument("--site-name", action="append", default=[])
     parser.add_argument("--all-tag-sites", action="store_true")
     parser.add_argument("--max-pages", type=int, default=0)
+    parser.add_argument("--start-page", type=int, default=1)
     parser.add_argument("--rps", type=float, default=4.0)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -121,16 +129,23 @@ async def main() -> None:
         sites = (await db.execute(stmt)).scalars().all()
 
     print(f"目标站点: {[site.name for site in sites]}")
+    failed = False
     for site in sites:
         print(f"== {site.name} ({site.base_url})")
-        scanned, updated = await backfill_site(
+        scanned, updated, failed_page = await backfill_site(
             site,
             max_pages=args.max_pages,
             rps=args.rps,
             dry_run=args.dry_run,
+            start_page=args.start_page,
         )
         print(f"   完成: scanned={scanned} tagged={updated}")
+        if failed_page is not None:
+            failed = True
+            print(f"   中断于 page={failed_page}，可用 --start-page {failed_page} 续跑")
     await engine.dispose()
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
