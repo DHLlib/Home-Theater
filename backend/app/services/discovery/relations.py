@@ -714,25 +714,28 @@ def _tmdb_people_weights(people: dict) -> dict[str, float]:
 async def _recall_by_people_ids(
     db,
     seed_key: str,
+    seed_external_id: str,
     cast_ids: list[str],
     director_ids: list[str],
     media_type: str | None,
     limit: int,
 ) -> list[VideoMetaExternal]:
-    """用 TMDB person ID 召回候选；ID 不受中英文名影响。"""
-    if not cast_ids and not director_ids:
-        return []
-    conditions = []
-    params: dict = {"seed_key": seed_key, "limit": limit}
+    """用 TMDB person ID 召回候选；ID 不受中英文名影响。
+
+    同一部作品的国语/粤语/加长版在库里是多个聚合版本，优先按 external_id
+    召回，避免它们被演员召回的数量上限挤掉。
+    """
+    conditions = ["m.external_id = :seed_external"]
+    params: dict = {
+        "seed_key": seed_key,
+        "seed_external": seed_external_id,
+        "limit": limit,
+    }
     if cast_ids:
-        conditions.append(
-            "m.cast_ids && CAST(:cast_ids AS text[])"
-        )
+        conditions.append("m.cast_ids && CAST(:cast_ids AS text[])")
         params["cast_ids"] = cast_ids
     if director_ids:
-        conditions.append(
-            "m.director_ids && CAST(:director_ids AS text[])"
-        )
+        conditions.append("m.director_ids && CAST(:director_ids AS text[])")
         params["director_ids"] = director_ids
     rows = (
         await db.execute(
@@ -740,6 +743,8 @@ async def _recall_by_people_ids(
                 "SELECT m.work_key FROM video_meta_external m "
                 "WHERE m.provider = 'tmdb' AND m.work_key <> :seed_key "
                 f"AND ({' OR '.join(conditions)}) "
+                "ORDER BY (m.external_id = :seed_external) DESC, "
+                "m.popularity DESC NULLS LAST "
                 "LIMIT :limit"
             ),
             params,
@@ -929,6 +934,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         people_candidates = await _recall_by_people_ids(
             db,
             key,
+            meta.external_id,
             seed_tmdb_people["cast_ids"],
             seed_tmdb_people["director_ids"],
             meta.media_type,

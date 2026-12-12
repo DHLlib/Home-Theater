@@ -7,7 +7,10 @@ from app.models import (
     VideoCache,
     VideoMetaExternal,
 )
-from app.services.discovery.relations import related_for_video
+from app.services.discovery.relations import (
+    _recall_by_people_ids,
+    related_for_video,
+)
 from app.services.enrichment.service import work_key
 
 
@@ -35,11 +38,12 @@ def _meta(
     cast_names: list[str] | None = None,
     director_ids: list[str] | None = None,
     director_names: list[str] | None = None,
+    external_id: str | None = None,
 ) -> VideoMetaExternal:
     return VideoMetaExternal(
         provider="tmdb",
         work_key=work_key(video.norm_title, video.year),
-        external_id=str(abs(hash(video.title)) % 100000),
+        external_id=external_id or str(abs(hash(video.title)) % 100000),
         media_type=media_type,
         title_zh=video.title,
         year=video.year,
@@ -303,6 +307,40 @@ async def test_tmdb_person_ids_create_edge_without_local_names(db_session) -> No
 
     assert [node["id"] for node in result["nodes"]] == [candidate.id]
     assert "导演 杜琪峰" in result["nodes"][0]["shared_people"]
+
+
+@pytest.mark.asyncio
+async def test_recall_keeps_same_external_version(db_session) -> None:
+    seed = _video("Duplicate Seed", 2024)
+    candidate = _video("Duplicate Seed 国语", 2024)
+    db_session.add_all([seed, candidate])
+    await db_session.flush()
+    db_session.add_all(
+        [
+            _meta(
+                seed,
+                external_id="777",
+                cast_ids=["1"],
+                cast_names=["甲"],
+            ),
+            _meta(candidate, external_id="777"),
+        ]
+    )
+    await db_session.commit()
+
+    rows = await _recall_by_people_ids(
+        db_session,
+        work_key(seed.norm_title, seed.year),
+        "777",
+        ["1"],
+        [],
+        None,
+        10,
+    )
+
+    assert candidate.norm_title in {
+        row.work_key.split("\x1f")[0] for row in rows
+    }
 
 
 @pytest.mark.asyncio
