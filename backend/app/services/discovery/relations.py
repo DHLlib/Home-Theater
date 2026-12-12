@@ -1,8 +1,8 @@
 """按 TMDB 元数据计算相关作品（探索页的星座图数据源）。
 
-相关性 = 共享关键词 / 类型 / 同合集，但关键词按「稀有度」加权：
-`based on novel or book`、`father son relationship` 这类泛标签在库里出现
-几千次，权重会被压到接近 0，不再能把无关作品连在一起。
+相关性 = 关键词 / 类型 / 同合集的**加权余弦**：关键词权重取全库 IDF，
+`based on novel or book` 这类泛标签直接不进向量，避免无关作品被连在一起。
+分数落在 0–1，同合集再加 0.35 的固定加成。
 """
 
 from __future__ import annotations
@@ -19,9 +19,10 @@ from app.services.enrichment.service import work_key
 PROVIDER = "tmdb"
 logger = logging.getLogger(__name__)
 CANDIDATE_LIMIT = 400
-KEYWORD_WEIGHT = 3
-GENRE_WEIGHT = 2
-COLLECTION_WEIGHT = 5
+GENRE_FACTOR = 2.0 / 3.0
+COLLECTION_BONUS = 0.35
+MIN_SIMILARITY = 0.08
+IDF_FLOOR = 0.05
 STATS_TTL_SECONDS = 900
 
 # 这些关键词描述的是「改编来源 / 系列位置 / 家庭关系」，不是题材，
@@ -91,7 +92,46 @@ def normalize_genre(name: str) -> str:
 
 
 def _idf(df: int, total: int) -> float:
-    return math.log((total + 1) / (df + 1))
+    return max(IDF_FLOOR, math.log((total + 1) / (df + 1)))
+
+
+def _feature_vector(
+    meta: VideoMetaExternal,
+    *,
+    keyword_df: dict[str, int],
+    keyword_total: int,
+    genre_df: dict[str, int],
+    genre_total: int,
+    noise_ceiling: int,
+) -> dict[str, float]:
+    """把作品表示成稀疏加权向量：关键词用 IDF，类型乘以固定比例。
+
+    泛标签直接不进向量（既不参与点积，也不放大模长），避免「关键词多就赢」。
+    """
+    vector: dict[str, float] = {}
+    for word in meta.keywords or []:
+        if word in NOISE_KEYWORDS:
+            continue
+        df = keyword_df.get(word, 0)
+        if df > noise_ceiling:
+            continue
+        vector[f"k:{word}"] = _idf(df, keyword_total)
+    for name in {normalize_genre(item) for item in (meta.genres or [])}:
+        vector[f"g:{name}"] = _idf(genre_df.get(name, 0), genre_total) * GENRE_FACTOR
+    return vector
+
+
+def _cosine(seed: dict[str, float], candidate: dict[str, float]) -> float:
+    if not seed or not candidate:
+        return 0.0
+    dot = sum(weight * candidate[key] for key, weight in seed.items() if key in candidate)
+    if dot <= 0:
+        return 0.0
+    seed_norm = math.sqrt(sum(weight * weight for weight in seed.values()))
+    candidate_norm = math.sqrt(sum(weight * weight for weight in candidate.values()))
+    if seed_norm <= 0 or candidate_norm <= 0:
+        return 0.0
+    return dot / (seed_norm * candidate_norm)
 
 
 async def _keyword_stats(db) -> tuple[dict[str, int], int]:
@@ -184,30 +224,25 @@ def _score(
     genres: set[str],
     collection_id: int | None,
     *,
+    similarity: float,
     keyword_df: dict[str, int],
     keyword_total: int,
     genre_df: dict[str, int],
     genre_total: int,
 ) -> tuple[float, list[str], list[str], bool, int] | None:
-    """返回 (分数, 展示关键词, 展示类型, 同合集, 高信号关键词数)；太弱的边返回 None。"""
+    """返回 (相似度 0-1, 展示关键词, 展示类型, 同合集, 高信号关键词数)；太弱的边返回 None。"""
     candidate_keywords = set(meta.keywords or [])
     shared_keywords = sorted(keywords.intersection(candidate_keywords))
     candidate_genres = {normalize_genre(name) for name in (meta.genres or [])}
     shared_genres = sorted(genres.intersection(candidate_genres))
 
-    # 出现频率超过全库 8% 的关键词视为噪声（based on novel 之类），参与展示但不计分
+    # 出现频率超过全库 8% 的关键词视为噪声（based on novel 之类），只参与展示
     noise_ceiling = max(200, int(keyword_total * 0.08))
     signal_keywords = [
         word
         for word in shared_keywords
         if word not in NOISE_KEYWORDS and keyword_df.get(word, 0) <= noise_ceiling
     ]
-    keyword_score = sum(
-        _idf(keyword_df.get(word, 0), keyword_total) for word in signal_keywords
-    )
-    genre_score = sum(
-        _idf(genre_df.get(name, 0), genre_total) for name in shared_genres
-    )
     same_collection = collection_id is not None and meta.collection_id == collection_id
 
     # 高信号关键词：出现频率不超过全库 3%
@@ -223,18 +258,13 @@ def _score(
         or len(specific_keywords) >= 2
         or (bool(specific_keywords) and bool(shared_genres))
     )
-    if not qualified:
+    if not qualified or similarity < MIN_SIMILARITY:
         return None
 
-    score = (
-        KEYWORD_WEIGHT * keyword_score
-        + GENRE_WEIGHT * genre_score
-        + (COLLECTION_WEIGHT if same_collection else 0)
-    )
-
-    display_keywords = [
-        word for word in signal_keywords if keyword_df.get(word, 0) <= noise_ceiling
-    ][:4]
+    score = min(1.0, similarity + (COLLECTION_BONUS if same_collection else 0.0))
+    display_keywords = sorted(
+        signal_keywords, key=lambda word: keyword_df.get(word, 0)
+    )[:4]
     return score, display_keywords, shared_genres[:3], same_collection, len(specific_keywords)
 
 
@@ -266,6 +296,16 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
 
     # 候选只用足够稀有的关键词去召回：泛标签召回的是全库热度榜，没有意义
     recall_ceiling = max(200, int(keyword_total * 0.08))
+    seed_vector = _feature_vector(
+        meta,
+        keyword_df=keyword_df,
+        keyword_total=keyword_total,
+        genre_df=genre_df,
+        genre_total=genre_total,
+        noise_ceiling=recall_ceiling,
+    )
+    if not seed_vector and collection_id is None:
+        return {"seed": seed, "nodes": []}
     recall_keywords = [
         word
         for word in keywords
@@ -299,11 +339,21 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
 
     scored: list[tuple[float, float, VideoMetaExternal, list[str], list[str], bool]] = []
     for candidate in candidates:
+        candidate_vector = _feature_vector(
+            candidate,
+            keyword_df=keyword_df,
+            keyword_total=keyword_total,
+            genre_df=genre_df,
+            genre_total=genre_total,
+            noise_ceiling=recall_ceiling,
+        )
+        similarity = _cosine(seed_vector, candidate_vector)
         result = _score(
             candidate,
             keywords,
             genres,
             collection_id,
+            similarity=similarity,
             keyword_df=keyword_df,
             keyword_total=keyword_total,
             genre_df=genre_df,
@@ -359,7 +409,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
                 "year": row.year,
                 "poster_url": row.poster_url,
                 "source_count": row.source_count,
-                "score": round(score, 1),
+                "score": round(score, 3),
                 "media_type": candidate.media_type,
                 "shared_keywords": shared_keywords,
                 "shared_genres": shared_genres,

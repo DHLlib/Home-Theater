@@ -91,6 +91,7 @@ async def test_related_orders_by_signals_and_drops_weak_edges(db_session) -> Non
     assert titles == ["沙丘", "流浪地球"]
     assert result["nodes"][0]["same_collection"] is True
     assert result["nodes"][0]["score"] > result["nodes"][1]["score"]
+    assert all(0 < node["score"] <= 1 for node in result["nodes"])
     assert result["nodes"][0]["shared_keywords"] == ["desert", "space"]
 
 
