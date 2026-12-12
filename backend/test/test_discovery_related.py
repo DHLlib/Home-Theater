@@ -23,12 +23,13 @@ def _meta(
     collection_id: int | None = None,
     collection_name: str | None = None,
     popularity: float = 10.0,
+    media_type: str = "movie",
 ) -> VideoMetaExternal:
     return VideoMetaExternal(
         provider="tmdb",
         work_key=work_key(video.norm_title, video.year),
         external_id=str(abs(hash(video.title)) % 100000),
-        media_type="movie",
+        media_type=media_type,
         title_zh=video.title,
         year=video.year,
         keywords=keywords,
@@ -46,7 +47,10 @@ async def test_related_orders_by_signals_and_drops_weak_edges(db_session) -> Non
     same_keyword = _video("流浪地球", 2019, sources=2)
     weak_genre = _video("某剧情片", 2020)
     single_genre = _video("只有类型", 2022)
-    db_session.add_all([seed, same_collection, same_keyword, weak_genre, single_genre])
+    tv_match = _video("电视剧版", 2023)
+    db_session.add_all(
+        [seed, same_collection, same_keyword, weak_genre, single_genre, tv_match]
+    )
     await db_session.flush()
 
     db_session.add_all(
@@ -69,6 +73,12 @@ async def test_related_orders_by_signals_and_drops_weak_edges(db_session) -> Non
             _meta(same_keyword, keywords=["space"], genres=["科幻", "冒险"]),
             _meta(weak_genre, keywords=[], genres=["剧情"]),
             _meta(single_genre, keywords=[], genres=["科幻"]),
+            _meta(
+                tv_match,
+                keywords=["desert", "space"],
+                genres=["科幻", "冒险"],
+                media_type="tv",
+            ),
         ]
     )
     await db_session.commit()

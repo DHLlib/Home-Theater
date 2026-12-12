@@ -169,6 +169,7 @@ def _seed_payload(video: AggregatedVideoV3, meta: VideoMetaExternal | None) -> d
         "poster_url": video.poster_url,
         "source_count": video.source_count,
         "matched": meta is not None,
+        "media_type": meta.media_type if meta else None,
         "genres": [normalize_genre(name) for name in (meta.genres or [])]
         if meta
         else [],
@@ -284,6 +285,11 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             .where(
                 VideoMetaExternal.provider == PROVIDER,
                 VideoMetaExternal.work_key != key,
+                *(
+                    [VideoMetaExternal.media_type == meta.media_type]
+                    if meta.media_type in ("movie", "tv")
+                    else []
+                ),
                 or_(*conditions),
             )
             .order_by(VideoMetaExternal.popularity.desc().nullslast())
@@ -318,7 +324,18 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         )
 
     scored.sort(key=lambda item: (-item[0], -item[1]))
-    picked = scored[:limit]
+    # 同一部 TMDB 作品在库里可能有多个聚合版本（国语版/解说/预告片），
+    # 按 external_id 去重，只保留分数最高的那条，避免图里出现重复节点。
+    picked: list[tuple[float, float, VideoMetaExternal, list[str], list[str], bool]] = []
+    seen_external: set[str] = set()
+    for item in scored:
+        external_id = item[2].external_id
+        if external_id in seen_external:
+            continue
+        seen_external.add(external_id)
+        picked.append(item)
+        if len(picked) >= limit:
+            break
     if not picked:
         return {"seed": seed, "nodes": []}
 
@@ -343,6 +360,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
                 "poster_url": row.poster_url,
                 "source_count": row.source_count,
                 "score": round(score, 1),
+                "media_type": candidate.media_type,
                 "shared_keywords": shared_keywords,
                 "shared_genres": shared_genres,
                 "same_collection": same_collection,

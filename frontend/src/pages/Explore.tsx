@@ -217,6 +217,11 @@ export default function Explore() {
               </h2>
               <p className="explore-card-meta">
                 {formatNumber(seed.source_count)} 个来源
+                {seed.media_type === "movie"
+                  ? " · 电影"
+                  : seed.media_type === "tv"
+                    ? " · 剧集"
+                    : ""}
                 {seed.collection ? ` · 合集《${seed.collection}》` : ""}
               </p>
               {seed.genres.length > 0 && (

@@ -18,6 +18,7 @@ interface NodeDatum extends SimulationNodeDatum {
   title: string;
   year: number | null;
   posterUrl: string | null;
+  mediaType: string | null;
   seed: boolean;
   weight: number;
   shared: string[];
@@ -59,6 +60,8 @@ const FALLBACK_PALETTE: Palette = {
   surface: "#18181b",
   bg: "#0a0a0b",
 };
+
+const TYPE_LABEL: Record<string, string> = { movie: "电影", tv: "剧集" };
 
 function readPalette(): Palette {
   if (typeof window === "undefined") return FALLBACK_PALETTE;
@@ -186,6 +189,7 @@ export default function ConstellationGraph({
         title: seed.title,
         year: seed.year,
         posterUrl: seed.poster_url,
+        mediaType: seed.media_type ?? null,
         seed: true,
         weight: 1,
         shared: [],
@@ -198,6 +202,7 @@ export default function ConstellationGraph({
         title: node.title,
         year: node.year,
         posterUrl: node.poster_url,
+        mediaType: node.media_type ?? null,
         seed: false,
         weight: node.score,
         shared: [...node.shared_keywords, ...node.shared_genres],
@@ -477,7 +482,11 @@ export default function ConstellationGraph({
           }}
         >
           <strong>{hover.node.title}</strong>
-          {hover.node.year && <span>{hover.node.year}</span>}
+          <span>
+            {[hover.node.year, TYPE_LABEL[hover.node.mediaType ?? ""]]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
           {hover.shared.length > 0 && (
             <p>{hover.shared.slice(0, 4).join(" · ")}</p>
           )}

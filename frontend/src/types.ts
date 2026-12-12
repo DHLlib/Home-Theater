@@ -694,6 +694,7 @@ export interface DiscoverySeed {
   poster_url: string | null;
   source_count: number;
   matched: boolean;
+  media_type?: string | null;
   genres: string[];
   keywords: string[];
   collection: string | null;
@@ -706,6 +707,7 @@ export interface DiscoveryNode {
   poster_url: string | null;
   source_count: number;
   score: number;
+  media_type?: string | null;
   shared_keywords: string[];
   shared_genres: string[];
   same_collection: boolean;
