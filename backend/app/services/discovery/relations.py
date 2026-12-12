@@ -363,6 +363,7 @@ def _score(
             and (bool(shared_genres) or bool(shared_tags))
         )
         or specific_tag_count >= 2
+        or (specific_tag_count >= 1 and bool(shared_genres))
     )
     if not qualified or similarity < MIN_SIMILARITY:
         return None

@@ -23,6 +23,7 @@ interface NodeDatum extends SimulationNodeDatum {
   weight: number;
   shared: string[];
   radius: number;
+  targetRadius: number;
 }
 
 interface LinkDatum extends SimulationLinkDatum<NodeDatum> {
@@ -146,19 +147,36 @@ export default function ConstellationGraph({
 
       const current = simulationRef.current;
       if (current) {
-        current.force("center", forceCenter(width / 2, height / 2 + 20));
+        const centerX = width / 2;
+        const centerY = height / 2 + 20;
+        const outer = Math.min(width * 0.36, height * 0.4);
+        const inner = Math.max(110, Math.min(width, height) * 0.22);
+        const maxWeight = Math.max(
+          0.001,
+          ...nodesRef.current
+            .filter((node) => !node.seed)
+            .map((node) => node.weight)
+        );
+        for (const node of nodesRef.current) {
+          node.targetRadius = node.seed
+            ? 0
+            : inner +
+              (outer - inner) *
+                (1 - Math.min(1, Math.max(0, node.weight / maxWeight)));
+        }
+        current.force("center", forceCenter(centerX, centerY));
         current.force(
           "radial",
           forceRadial<NodeDatum>(
-            Math.min(width * 0.3, height * 0.36),
-            width / 2,
-            height / 2 + 20
-          ).strength(0.55)
+            (node) => node.targetRadius,
+            centerX,
+            centerY
+          ).strength(0.95)
         );
         const seedNode = nodesRef.current.find((item) => item.seed);
         if (seedNode) {
-          seedNode.fx = width / 2;
-          seedNode.fy = height / 2 + 20;
+          seedNode.fx = centerX;
+          seedNode.fy = centerY;
         }
         current.alpha(0.4).restart();
       }
@@ -181,7 +199,14 @@ export default function ConstellationGraph({
 
     const width = canvas.clientWidth || 800;
     const height = canvas.clientHeight || 600;
-    const maxScore = Math.max(1, ...nodes.map((node) => node.score));
+    const maxScore = Math.max(0.001, ...nodes.map((node) => node.score));
+    const outerRadius = Math.min(width * 0.36, height * 0.4);
+    const innerRadius = Math.max(110, Math.min(width, height) * 0.22);
+    // 相关度越高越靠近中心：最高分贴内圈，最低分放外圈
+    const radiusFor = (score: number) =>
+      innerRadius +
+      (outerRadius - innerRadius) *
+        (1 - Math.min(1, Math.max(0, score / maxScore)));
 
     const nodeList: NodeDatum[] = [
       {
@@ -194,24 +219,32 @@ export default function ConstellationGraph({
         weight: 1,
         shared: [],
         radius: 38,
+        targetRadius: 0,
         fx: width / 2,
         fy: height / 2 + 20,
       },
-      ...nodes.map((node) => ({
-        id: node.id,
-        title: node.title,
-        year: node.year,
-        posterUrl: node.poster_url,
-        mediaType: node.media_type ?? null,
-        seed: false,
-        weight: node.score,
-        shared: [
-          ...node.shared_keywords,
-          ...node.shared_genres,
-          ...(node.shared_tags ?? []),
-        ],
-        radius: 22 + 8 * (node.score / maxScore),
-      })),
+      ...nodes.map((node) => {
+        const targetRadius = radiusFor(node.score);
+        const angle = Math.random() * Math.PI * 2;
+        return {
+          id: node.id,
+          title: node.title,
+          year: node.year,
+          posterUrl: node.poster_url,
+          mediaType: node.media_type ?? null,
+          seed: false,
+          weight: node.score,
+          shared: [
+            ...node.shared_keywords,
+            ...node.shared_genres,
+            ...(node.shared_tags ?? []),
+          ],
+          radius: 22 + 8 * (node.score / maxScore),
+          targetRadius,
+          x: width / 2 + Math.cos(angle) * targetRadius,
+          y: height / 2 + 20 + Math.sin(angle) * targetRadius,
+        };
+      }),
     ];
     const linkList: LinkDatum[] = nodes.map((node) => ({
       source: seed.id,
@@ -228,17 +261,17 @@ export default function ConstellationGraph({
         forceLink<NodeDatum, LinkDatum>(linkList)
           .id((node) => node.id)
           .distance(185)
-          .strength(0.45)
+          .strength(0.2)
       )
-      .force("charge", forceManyBody<NodeDatum>().strength(-320))
+      .force("charge", forceManyBody<NodeDatum>().strength(-220))
       .force("center", forceCenter(width / 2, height / 2 + 20))
       .force(
         "radial",
         forceRadial<NodeDatum>(
-          Math.min(width * 0.3, height * 0.36),
+          (node) => node.targetRadius,
           width / 2,
           height / 2 + 20
-        ).strength(0.55)
+        ).strength(0.95)
       )
       .force(
         "collide",
