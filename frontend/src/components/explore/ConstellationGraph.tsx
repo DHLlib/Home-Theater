@@ -144,6 +144,14 @@ export default function ConstellationGraph({
       const current = simulationRef.current;
       if (current) {
         current.force("center", forceCenter(width / 2, height / 2 + 20));
+        current.force(
+          "radial",
+          forceRadial<NodeDatum>(
+            Math.min(width * 0.3, height * 0.36),
+            width / 2,
+            height / 2 + 20
+          ).strength(0.55)
+        );
         const seedNode = nodesRef.current.find((item) => item.seed);
         if (seedNode) {
           seedNode.fx = width / 2;
@@ -210,7 +218,7 @@ export default function ConstellationGraph({
         "link",
         forceLink<NodeDatum, LinkDatum>(linkList)
           .id((node) => node.id)
-          .distance(150)
+          .distance(185)
           .strength(0.45)
       )
       .force("charge", forceManyBody<NodeDatum>().strength(-320))
@@ -218,7 +226,7 @@ export default function ConstellationGraph({
       .force(
         "radial",
         forceRadial<NodeDatum>(
-          Math.min(width, height) * 0.3,
+          Math.min(width * 0.3, height * 0.36),
           width / 2,
           height / 2 + 20
         ).strength(0.55)
@@ -226,7 +234,7 @@ export default function ConstellationGraph({
       .force(
         "collide",
         forceCollide<NodeDatum>().radius(
-          (node) => node.radius + 18 + Math.min(30, node.title.length * 3.5)
+          (node) => node.radius + 20 + Math.min(34, node.title.length * 4)
         )
       )
       .stop();
@@ -238,6 +246,12 @@ export default function ConstellationGraph({
       const linkListNow = linksRef.current;
       const cw = canvas.clientWidth || width;
       const ch = canvas.clientHeight || height;
+      // 每帧按当前 canvas 尺寸重设变换并整屏清除，避免窗口尺寸变化后
+      // 用旧宽高 clearing 留下残影
+      const scaleX = canvas.width / Math.max(cw, 1);
+      const scaleY = canvas.height / Math.max(ch, 1);
+      context.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      context.clearRect(0, 0, cw, ch);
       // 把节点限制在画布内，避免标题被视口裁掉（力模拟仍会继续轻微推动）
       for (const item of nodeListNow) {
         if (item.seed) continue;
@@ -250,13 +264,12 @@ export default function ConstellationGraph({
           Math.max(padTop, ch - padBottom)
         );
       }
-      context.clearRect(0, 0, width, height);
 
       // 背景星尘：确定性分布，不参与交互
       context.save();
       for (let index = 0; index < 46; index += 1) {
-        const x = ((index * 137.5) % 100) / 100 * width;
-        const y = ((index * 73.3) % 100) / 100 * height;
+        const x = ((index * 137.5) % 100) / 100 * cw;
+        const y = ((index * 73.3) % 100) / 100 * ch;
         const alpha = 0.05 + ((index * 17) % 10) / 100;
         context.globalAlpha = alpha;
         context.fillStyle = palette.text;
