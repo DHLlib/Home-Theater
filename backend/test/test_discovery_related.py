@@ -1,6 +1,12 @@
 import pytest
 
-from app.models import AggregatedVideoV3, VideoMetaExternal
+from app.models import (
+    AggregatedSource,
+    AggregatedVideoV3,
+    Site,
+    VideoCache,
+    VideoMetaExternal,
+)
 from app.services.discovery.relations import related_for_video
 from app.services.enrichment.service import work_key
 
@@ -138,6 +144,63 @@ async def test_meta_for_video_exposes_tags(db_session) -> None:
 
     with pytest.raises(LookupError):
         await meta_for_video(db_session, 999999)
+
+
+@pytest.mark.asyncio
+async def test_local_tags_recall_when_keywords_missing(db_session, monkeypatch) -> None:
+    import app.services.discovery.relations as rel
+
+    monkeypatch.setattr(rel, "LOCAL_TAG_MIN_DF", 1)
+    rel._local_tag_stats_cache.clear()
+
+    site = Site(name="tag-site", base_url="http://tag.test")
+    seed = _video("Seed Film", 2024, sources=2)
+    candidate = _video("Candidate Film", 2023, sources=2)
+    db_session.add_all([site, seed, candidate])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            VideoCache(
+                site_id=site.id,
+                original_id="s1",
+                title="Seed Film",
+                tags=["mystery", "scifi"],
+            ),
+            VideoCache(
+                site_id=site.id,
+                original_id="c1",
+                title="Candidate Film",
+                tags=["mystery", "scifi"],
+            ),
+        ]
+    )
+    await db_session.flush()
+    db_session.add_all(
+        [
+            AggregatedSource(
+                aggregated_video_id=seed.id,
+                site_id=site.id,
+                original_id="s1",
+                type_name="电影",
+            ),
+            AggregatedSource(
+                aggregated_video_id=candidate.id,
+                site_id=site.id,
+                original_id="c1",
+                type_name="电影",
+            ),
+            _meta(seed, keywords=[], genres=[]),
+            _meta(candidate, keywords=[], genres=[]),
+        ]
+    )
+    await db_session.commit()
+
+    result = await related_for_video(db_session, seed.id, limit=5)
+
+    assert [node["id"] for node in result["nodes"]] == [candidate.id]
+    assert result["nodes"][0]["shared_tags"] == ["mystery", "scifi"]
+    rel._local_tag_stats_cache.clear()
 
 
 @pytest.mark.asyncio

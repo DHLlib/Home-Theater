@@ -1,8 +1,8 @@
 """按 TMDB 元数据计算相关作品（探索页的星座图数据源）。
 
-相关性 = 关键词 / 类型 / 同合集的**加权余弦**：关键词权重取全库 IDF，
-`based on novel or book` 这类泛标签直接不进向量，避免无关作品被连在一起。
-分数落在 0–1，同合集再加 0.35 的固定加成。
+相关性 = 关键词 / 类型 / 同合集 / 资源站本地标签的**加权余弦**：
+关键词和本地标签权重取全库 IDF，`based on novel or book` 这类泛标签直接不进向量，
+避免无关作品被连在一起。分数落在 0–1，同合集再加 0.35 的固定加成。
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from collections import Counter
 from sqlalchemy import String, cast, func, or_, select, text
 
 from app.constants import TMDB_SKIP_TYPE_KEYWORDS
-from app.models import AggregatedVideoV3, VideoMetaExternal
+from app.models import AggregatedVideoV3, VideoCache, VideoMetaExternal
 from app.services.enrichment.service import work_key
 
 PROVIDER = "tmdb"
@@ -27,33 +27,8 @@ MIN_SIMILARITY = 0.08
 IDF_FLOOR = 0.05
 LOCAL_TAG_FACTOR = 0.8
 LOCAL_TAG_LIMIT = 8
-GENERIC_LOCAL_TAGS = {
-    "剧情",
-    "喜剧",
-    "爱情",
-    "动作",
-    "冒险",
-    "科幻",
-    "悬疑",
-    "惊悚",
-    "恐怖",
-    "犯罪",
-    "战争",
-    "奇幻",
-    "动画",
-    "家庭",
-    "历史",
-    "音乐",
-    "运动",
-    "西部",
-    "灾难",
-    "同性",
-    "武侠",
-    "古装",
-    "纪录片",
-    "真人秀",
-    "脱口秀",
-}
+LOCAL_TAG_MIN_DF = 8
+LOCAL_TAG_DF_RATIO = 0.05
 STATS_TTL_SECONDS = 900
 
 # 解说、预告、花絮这类不是独立作品，作为「相关」没有意义
@@ -119,6 +94,7 @@ GENRE_ALIASES = {
 
 _keyword_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
 _genre_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
+_local_tag_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
 
 
 def normalize_genre(name: str) -> str:
@@ -137,7 +113,7 @@ def _feature_vector(
     genre_df: dict[str, int],
     genre_total: int,
     noise_ceiling: int,
-    local_tags: list[str] | None = None,
+    local_tag_weights: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """把作品表示成稀疏加权向量：关键词用 IDF，类型乘以固定比例，本地标签固定权重。
 
@@ -153,8 +129,8 @@ def _feature_vector(
         vector[f"k:{word}"] = _idf(df, keyword_total)
     for name in {normalize_genre(item) for item in (meta.genres or [])}:
         vector[f"g:{name}"] = _idf(genre_df.get(name, 0), genre_total) * GENRE_FACTOR
-    for tag in local_tags or []:
-        vector[f"t:{tag}"] = LOCAL_TAG_FACTOR
+    for tag, weight in (local_tag_weights or {}).items():
+        vector[f"t:{tag}"] = weight
     return vector
 
 
@@ -229,27 +205,58 @@ async def _genre_stats(db) -> tuple[dict[str, int], int]:
     return stats, total
 
 
-async def _local_tags_by_video(db, video_ids: list[int]) -> dict[int, list[str]]:
-    """按作品汇总资源站标签（同一标签跨来源计票，噪声分类的来源不计）。"""
-    if not video_ids:
-        return {}
+async def _local_tag_stats(db) -> tuple[dict[str, int], int]:
+    cached = _local_tag_stats_cache.get(PROVIDER)
+    if cached and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+        return cached[1], cached[2]
     rows = (
         await db.execute(
             text(
-                "SELECT s.aggregated_video_id, s.type_name, c.tags "
+                "SELECT tag, count(*) FROM video_cache, unnest(tags) AS tag "
+                "WHERE tags IS NOT NULL GROUP BY tag"
+            )
+        )
+    ).all()
+    total = (
+        await db.scalar(
+            select(func.count())
+            .select_from(VideoCache)
+            .where(VideoCache.tags.isnot(None))
+        )
+        or 1
+    )
+    stats = {row[0]: row[1] for row in rows}
+    _local_tag_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
+    return stats, total
+
+
+async def _local_tags_by_video(db, video_ids: list[int]) -> dict[int, list[str]]:
+    """按作品汇总资源站标签：跨来源计票，过滤片名碎片和长尾噪声。"""
+    if not video_ids:
+        return {}
+    tag_df, _tag_total = await _local_tag_stats(db)
+    rows = (
+        await db.execute(
+            text(
+                "SELECT s.aggregated_video_id, s.type_name, c.tags, v.title "
                 "FROM aggregated_sources s "
                 "JOIN video_cache c "
                 "  ON c.site_id = s.site_id AND c.original_id = s.original_id "
+                "JOIN aggregated_videos v ON v.id = s.aggregated_video_id "
                 "WHERE s.aggregated_video_id = ANY(:ids) AND c.tags IS NOT NULL"
             ),
             {"ids": video_ids},
         )
     ).all()
     counts: dict[int, Counter[str]] = {}
-    for video_id, type_name, tags in rows:
+    for video_id, type_name, tags, title in rows:
         if type_name and any(keyword in type_name for keyword in TMDB_SKIP_TYPE_KEYWORDS):
             continue
         for tag in tags or []:
+            if tag_df.get(tag, 0) < LOCAL_TAG_MIN_DF:
+                continue
+            if title and tag in title:
+                continue
             counts.setdefault(video_id, Counter())[tag] += 1
     return {
         video_id: [tag for tag, _ in counter.most_common(LOCAL_TAG_LIMIT)]
@@ -319,6 +326,7 @@ def _score(
     *,
     similarity: float,
     shared_tags: list[str],
+    specific_tag_count: int,
     keyword_df: dict[str, int],
     keyword_total: int,
     genre_df: dict[str, int],
@@ -346,7 +354,6 @@ def _score(
         for word in shared_keywords
         if word not in NOISE_KEYWORDS and keyword_df.get(word, 0) <= specific_ceiling
     ]
-    specific_tags = [tag for tag in shared_tags if tag not in GENERIC_LOCAL_TAGS]
 
     qualified = (
         same_collection
@@ -355,7 +362,7 @@ def _score(
             bool(specific_keywords)
             and (bool(shared_genres) or bool(shared_tags))
         )
-        or len(specific_tags) >= 2
+        or specific_tag_count >= 2
     )
     if not qualified or similarity < MIN_SIMILARITY:
         return None
@@ -371,6 +378,49 @@ def _score(
         shared_tags[:4],
         same_collection,
     )
+
+
+async def _recall_by_tags(
+    db,
+    seed_id: int,
+    tags: list[str],
+    media_type: str | None,
+    limit: int,
+) -> list[VideoMetaExternal]:
+    """用本地标签召回候选：只在种子有「足够稀有」的标签时才走这条。"""
+    if not tags:
+        return []
+    rows = (
+        await db.execute(
+            text(
+                "SELECT DISTINCT v.norm_title, v.year "
+                "FROM aggregated_videos v "
+                "JOIN aggregated_sources s ON s.aggregated_video_id = v.id "
+                "JOIN video_cache c "
+                "  ON c.site_id = s.site_id AND c.original_id = s.original_id "
+                "WHERE CAST(c.tags AS text[]) && CAST(:tags AS text[]) AND v.id <> :seed_id "
+                "LIMIT :limit"
+            ),
+            {"tags": tags, "seed_id": seed_id, "limit": limit},
+        )
+    ).all()
+    keys = [work_key(norm, year) for norm, year in rows]
+    if not keys:
+        return []
+    conditions = [
+        VideoMetaExternal.provider == PROVIDER,
+        VideoMetaExternal.work_key.in_(keys),
+    ]
+    if media_type in ("movie", "tv"):
+        conditions.append(VideoMetaExternal.media_type == media_type)
+    return (
+        await db.execute(
+            select(VideoMetaExternal)
+            .where(*conditions)
+            .order_by(VideoMetaExternal.popularity.desc().nullslast())
+            .limit(limit)
+        )
+    ).scalars().all()
 
 
 async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
@@ -393,13 +443,20 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
     keywords = set(meta.keywords or [])
     genres = {normalize_genre(name) for name in (meta.genres or [])}
     collection_id = meta.collection_id
-    if not keywords and not genres and collection_id is None:
-        return {"seed": seed, "nodes": []}
 
     keyword_df, keyword_total = await _keyword_stats(db)
     genre_df, genre_total = await _genre_stats(db)
+    local_tag_df, local_tag_total = await _local_tag_stats(db)
     seed_tags = (await _local_tags_by_video(db, [video.id])).get(video.id, [])
     seed["local_tags"] = seed_tags
+    tag_specific_ceiling = max(20, int(local_tag_total * LOCAL_TAG_DF_RATIO))
+    seed_specific_tags = [
+        tag for tag in seed_tags if local_tag_df.get(tag, 0) <= tag_specific_ceiling
+    ]
+    seed_tag_weights = {
+        tag: _idf(local_tag_df.get(tag, 0), local_tag_total) * LOCAL_TAG_FACTOR
+        for tag in seed_tags
+    }
 
     # 候选只用足够稀有的关键词去召回：泛标签召回的是全库热度榜，没有意义
     recall_ceiling = max(200, int(keyword_total * 0.08))
@@ -410,7 +467,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         genre_df=genre_df,
         genre_total=genre_total,
         noise_ceiling=recall_ceiling,
-        local_tags=seed_tags,
+        local_tag_weights=seed_tag_weights,
     )
     if not seed_vector and collection_id is None:
         return {"seed": seed, "nodes": []}
@@ -424,31 +481,42 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         conditions.append(VideoMetaExternal.keywords.op("&&")(recall_keywords))
     if collection_id is not None:
         conditions.append(VideoMetaExternal.collection_id == collection_id)
-    if not conditions:
-        return {"seed": seed, "nodes": []}
 
-    candidates = (
-        await db.execute(
-            select(VideoMetaExternal)
-            .where(
-                VideoMetaExternal.provider == PROVIDER,
-                VideoMetaExternal.work_key != key,
-                *(
-                    [VideoMetaExternal.media_type == meta.media_type]
-                    if meta.media_type in ("movie", "tv")
-                    else []
-                ),
-                *(
-                    [VideoMetaExternal.external_id != meta.external_id]
-                    if meta.external_id
-                    else []
-                ),
-                or_(*conditions),
+    keyword_candidates: list[VideoMetaExternal] = []
+    if conditions:
+        keyword_candidates = (
+            await db.execute(
+                select(VideoMetaExternal)
+                .where(
+                    VideoMetaExternal.provider == PROVIDER,
+                    VideoMetaExternal.work_key != key,
+                    *(
+                        [VideoMetaExternal.media_type == meta.media_type]
+                        if meta.media_type in ("movie", "tv")
+                        else []
+                    ),
+                    *(
+                        [VideoMetaExternal.external_id != meta.external_id]
+                        if meta.external_id
+                        else []
+                    ),
+                    or_(*conditions),
+                )
+                .order_by(VideoMetaExternal.popularity.desc().nullslast())
+                .limit(CANDIDATE_LIMIT)
             )
-            .order_by(VideoMetaExternal.popularity.desc().nullslast())
-            .limit(CANDIDATE_LIMIT)
-        )
-    ).scalars().all()
+        ).scalars().all()
+
+    tag_candidates = await _recall_by_tags(
+        db, video.id, seed_specific_tags, meta.media_type, CANDIDATE_LIMIT
+    )
+    merged: dict[str, VideoMetaExternal] = {
+        candidate.work_key: candidate
+        for candidate in keyword_candidates + tag_candidates
+    }
+    candidates = list(merged.values())
+    if not candidates:
+        return {"seed": seed, "nodes": []}
 
     # 提前把候选对应的聚合行取出来：解说/预告这类标题只在聚合表里保留，
     # 需要按聚合标题过滤，不能只看 TMDB 的规范标题。
@@ -467,6 +535,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         db, [row.id for row in candidate_rows]
     )
 
+    tag_specific_ceiling = max(20, int(local_tag_total * LOCAL_TAG_DF_RATIO))
     scored: list[
         tuple[
             float,
@@ -485,6 +554,10 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         if any(marker in row.title for marker in NON_WORK_MARKERS):
             continue
         candidate_tags = tags_by_video.get(row.id, [])
+        candidate_tag_weights = {
+            tag: _idf(local_tag_df.get(tag, 0), local_tag_total) * LOCAL_TAG_FACTOR
+            for tag in candidate_tags
+        }
         candidate_vector = _feature_vector(
             candidate,
             keyword_df=keyword_df,
@@ -492,16 +565,23 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             genre_df=genre_df,
             genre_total=genre_total,
             noise_ceiling=recall_ceiling,
-            local_tags=candidate_tags,
+            local_tag_weights=candidate_tag_weights,
         )
         similarity = _cosine(seed_vector, candidate_vector)
+        shared_tags = sorted(set(seed_tags).intersection(candidate_tags))
+        specific_tag_count = sum(
+            1
+            for tag in shared_tags
+            if local_tag_df.get(tag, 0) <= tag_specific_ceiling
+        )
         result = _score(
             candidate,
             keywords,
             genres,
             collection_id,
             similarity=similarity,
-            shared_tags=sorted(set(seed_tags).intersection(candidate_tags)),
+            shared_tags=shared_tags,
+            specific_tag_count=specific_tag_count,
             keyword_df=keyword_df,
             keyword_total=keyword_total,
             genre_df=genre_df,
@@ -589,6 +669,7 @@ async def warm_stats() -> None:
         async with async_session_factory() as db:
             await _keyword_stats(db)
             await _genre_stats(db)
+            await _local_tag_stats(db)
         logger.info("相关性词频统计已预热")
     except Exception:
         logger.warning("相关性词频统计预热失败", exc_info=True)
