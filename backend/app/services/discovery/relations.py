@@ -1,17 +1,155 @@
-"""按 TMDB 元数据计算相关作品（探索页的星座图数据源）。"""
+"""按 TMDB 元数据计算相关作品（探索页的星座图数据源）。
+
+相关性 = 共享关键词 / 类型 / 同合集，但关键词按「稀有度」加权：
+`based on novel or book`、`father son relationship` 这类泛标签在库里出现
+几千次，权重会被压到接近 0，不再能把无关作品连在一起。
+"""
 
 from __future__ import annotations
 
-from sqlalchemy import String, cast, func, or_, select
+import logging
+import math
+import time
+
+from sqlalchemy import String, cast, func, or_, select, text
 
 from app.models import AggregatedVideoV3, VideoMetaExternal
 from app.services.enrichment.service import work_key
 
 PROVIDER = "tmdb"
+logger = logging.getLogger(__name__)
 CANDIDATE_LIMIT = 400
 KEYWORD_WEIGHT = 3
 GENRE_WEIGHT = 2
 COLLECTION_WEIGHT = 5
+STATS_TTL_SECONDS = 900
+
+# 这些关键词描述的是「改编来源 / 系列位置 / 家庭关系」，不是题材，
+# 不能用来判断两部片是否相关。
+NOISE_KEYWORDS = {
+    "based on novel or book",
+    "based on manga",
+    "based on comic",
+    "based on video game",
+    "based on true story",
+    "based on tv series",
+    "based on play",
+    "based on book",
+    "sequel",
+    "prequel",
+    "remake",
+    "aftercreditsstinger",
+    "duringcreditsstinger",
+    "woman director",
+    "independent film",
+    "father son relationship",
+    "mother daughter relationship",
+    "brother sister relationship",
+    "husband wife relationship",
+    "family relationships",
+    "sibling relationship",
+    "grandfather grandson relationship",
+    "parent child relationship",
+}
+
+# 剧集类型在 zh-CN 下常返回英文，统一归一到中文后再比较
+GENRE_ALIASES = {
+    "Sci-Fi & Fantasy": "科幻",
+    "Science Fiction": "科幻",
+    "Action & Adventure": "动作",
+    "Mystery": "悬疑",
+    "Drama": "剧情",
+    "Comedy": "喜剧",
+    "Crime": "犯罪",
+    "Thriller": "惊悚",
+    "Horror": "恐怖",
+    "Romance": "爱情",
+    "Documentary": "纪录片",
+    "Animation": "动画",
+    "Family": "家庭",
+    "War": "战争",
+    "Western": "西部",
+    "History": "历史",
+    "Music": "音乐",
+    "TV Movie": "电视电影",
+    "Fantasy": "奇幻",
+    "Adventure": "冒险",
+    "Action": "动作",
+    "Kids": "儿童",
+    "Reality": "真人秀",
+    "Talk": "脱口秀",
+    "News": "新闻",
+    "Soap": "肥皂剧",
+}
+
+_keyword_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
+_genre_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
+
+
+def normalize_genre(name: str) -> str:
+    return GENRE_ALIASES.get(name, name)
+
+
+def _idf(df: int, total: int) -> float:
+    return math.log((total + 1) / (df + 1))
+
+
+async def _keyword_stats(db) -> tuple[dict[str, int], int]:
+    cached = _keyword_stats_cache.get(PROVIDER)
+    if cached and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+        return cached[1], cached[2]
+    rows = (
+        await db.execute(
+            text(
+                "SELECT kw, count(*) FROM video_meta_external, "
+                "unnest(keywords) AS kw WHERE provider = :provider GROUP BY kw"
+            ),
+            {"provider": PROVIDER},
+        )
+    ).all()
+    total = (
+        await db.scalar(
+            select(func.count())
+            .select_from(VideoMetaExternal)
+            .where(
+                VideoMetaExternal.provider == PROVIDER,
+                func.cardinality(VideoMetaExternal.keywords) > 0,
+            )
+        )
+        or 1
+    )
+    stats = {row[0]: row[1] for row in rows}
+    _keyword_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
+    return stats, total
+
+
+async def _genre_stats(db) -> tuple[dict[str, int], int]:
+    cached = _genre_stats_cache.get(PROVIDER)
+    if cached and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+        return cached[1], cached[2]
+    rows = (
+        await db.execute(
+            text(
+                "SELECT g, count(*) FROM video_meta_external, "
+                "unnest(genres) AS g WHERE provider = :provider GROUP BY g"
+            ),
+            {"provider": PROVIDER},
+        )
+    ).all()
+    total = (
+        await db.scalar(
+            select(func.count())
+            .select_from(VideoMetaExternal)
+            .where(
+                VideoMetaExternal.provider == PROVIDER,
+                func.cardinality(VideoMetaExternal.genres) > 0,
+            )
+        )
+        or 1
+    )
+    stats = {row[0]: row[1] for row in rows}
+    _genre_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
+    return stats, total
 
 
 def _aggregated_work_key():
@@ -31,33 +169,76 @@ def _seed_payload(video: AggregatedVideoV3, meta: VideoMetaExternal | None) -> d
         "poster_url": video.poster_url,
         "source_count": video.source_count,
         "matched": meta is not None,
-        "genres": list(meta.genres or []) if meta else [],
+        "genres": [normalize_genre(name) for name in (meta.genres or [])]
+        if meta
+        else [],
         "keywords": list(meta.keywords or [])[:12] if meta else [],
         "collection": meta.collection_name if meta else None,
     }
 
 
 def _score(
-    meta: VideoMetaExternal, keywords: set[str], genres: set[str], collection_id: int | None
-) -> tuple[float, list[str], list[str], bool]:
-    shared_keywords = sorted(keywords.intersection(meta.keywords or []))
-    shared_genres = sorted(genres.intersection(meta.genres or []))
-    same_collection = (
-        collection_id is not None and meta.collection_id == collection_id
+    meta: VideoMetaExternal,
+    keywords: set[str],
+    genres: set[str],
+    collection_id: int | None,
+    *,
+    keyword_df: dict[str, int],
+    keyword_total: int,
+    genre_df: dict[str, int],
+    genre_total: int,
+) -> tuple[float, list[str], list[str], bool, int] | None:
+    """返回 (分数, 展示关键词, 展示类型, 同合集, 高信号关键词数)；太弱的边返回 None。"""
+    candidate_keywords = set(meta.keywords or [])
+    shared_keywords = sorted(keywords.intersection(candidate_keywords))
+    candidate_genres = {normalize_genre(name) for name in (meta.genres or [])}
+    shared_genres = sorted(genres.intersection(candidate_genres))
+
+    # 出现频率超过全库 8% 的关键词视为噪声（based on novel 之类），参与展示但不计分
+    noise_ceiling = max(200, int(keyword_total * 0.08))
+    signal_keywords = [
+        word
+        for word in shared_keywords
+        if word not in NOISE_KEYWORDS and keyword_df.get(word, 0) <= noise_ceiling
+    ]
+    keyword_score = sum(
+        _idf(keyword_df.get(word, 0), keyword_total) for word in signal_keywords
     )
+    genre_score = sum(
+        _idf(genre_df.get(name, 0), genre_total) for name in shared_genres
+    )
+    same_collection = collection_id is not None and meta.collection_id == collection_id
+
+    # 高信号关键词：出现频率不超过全库 3%
+    specific_ceiling = max(50, int(keyword_total * 0.03))
+    specific_keywords = [
+        word
+        for word in shared_keywords
+        if word not in NOISE_KEYWORDS and keyword_df.get(word, 0) <= specific_ceiling
+    ]
+
+    qualified = (
+        same_collection
+        or len(specific_keywords) >= 2
+        or (bool(specific_keywords) and bool(shared_genres))
+    )
+    if not qualified:
+        return None
+
     score = (
-        KEYWORD_WEIGHT * len(shared_keywords)
-        + GENRE_WEIGHT * len(shared_genres)
+        KEYWORD_WEIGHT * keyword_score
+        + GENRE_WEIGHT * genre_score
         + (COLLECTION_WEIGHT if same_collection else 0)
     )
-    return score, shared_keywords, shared_genres, same_collection
+
+    display_keywords = [
+        word for word in signal_keywords if keyword_df.get(word, 0) <= noise_ceiling
+    ][:4]
+    return score, display_keywords, shared_genres[:3], same_collection, len(specific_keywords)
 
 
 async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
-    """返回种子作品 + 最多 limit 个相关作品。
-
-    相关性来自共享关键词 / 类型 / 同一合集；只连有 TMDB 元数据的作品。
-    """
+    """返回种子作品 + 最多 limit 个相关作品。"""
     video = await db.get(AggregatedVideoV3, video_id)
     if video is None:
         raise LookupError(video_id)
@@ -74,18 +255,28 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         return {"seed": seed, "nodes": []}
 
     keywords = set(meta.keywords or [])
-    genres = set(meta.genres or [])
+    genres = {normalize_genre(name) for name in (meta.genres or [])}
     collection_id = meta.collection_id
     if not keywords and not genres and collection_id is None:
         return {"seed": seed, "nodes": []}
 
+    keyword_df, keyword_total = await _keyword_stats(db)
+    genre_df, genre_total = await _genre_stats(db)
+
+    # 候选只用足够稀有的关键词去召回：泛标签召回的是全库热度榜，没有意义
+    recall_ceiling = max(200, int(keyword_total * 0.08))
+    recall_keywords = [
+        word
+        for word in keywords
+        if word not in NOISE_KEYWORDS and keyword_df.get(word, 0) <= recall_ceiling
+    ]
     conditions = []
-    if keywords:
-        conditions.append(VideoMetaExternal.keywords.op("&&")(list(keywords)))
-    if genres:
-        conditions.append(VideoMetaExternal.genres.op("&&")(list(genres)))
+    if recall_keywords:
+        conditions.append(VideoMetaExternal.keywords.op("&&")(recall_keywords))
     if collection_id is not None:
         conditions.append(VideoMetaExternal.collection_id == collection_id)
+    if not conditions:
+        return {"seed": seed, "nodes": []}
 
     candidates = (
         await db.execute(
@@ -102,12 +293,19 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
 
     scored: list[tuple[float, float, VideoMetaExternal, list[str], list[str], bool]] = []
     for candidate in candidates:
-        score, shared_keywords, shared_genres, same_collection = _score(
-            candidate, keywords, genres, collection_id
+        result = _score(
+            candidate,
+            keywords,
+            genres,
+            collection_id,
+            keyword_df=keyword_df,
+            keyword_total=keyword_total,
+            genre_df=genre_df,
+            genre_total=genre_total,
         )
-        # 仅共享一个泛类型（剧情/爱情）的边太弱，至少要有更强信号
-        if not shared_keywords and not same_collection and len(shared_genres) < 2:
+        if result is None:
             continue
+        score, shared_keywords, shared_genres, same_collection, _ = result
         scored.append(
             (
                 score,
@@ -127,14 +325,10 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
     picked_keys = [item[2].work_key for item in picked]
     rows = (
         await db.execute(
-            select(AggregatedVideoV3).where(
-                _aggregated_work_key().in_(picked_keys)
-            )
+            select(AggregatedVideoV3).where(_aggregated_work_key().in_(picked_keys))
         )
     ).scalars().all()
-    by_key = {
-        work_key(row.norm_title, row.year): row for row in rows
-    }
+    by_key = {work_key(row.norm_title, row.year): row for row in rows}
 
     nodes = []
     for score, _popularity, candidate, shared_keywords, shared_genres, same_collection in picked:
@@ -149,10 +343,24 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
                 "poster_url": row.poster_url,
                 "source_count": row.source_count,
                 "score": round(score, 1),
-                "shared_keywords": shared_keywords[:4],
-                "shared_genres": shared_genres[:3],
+                "shared_keywords": shared_keywords,
+                "shared_genres": shared_genres,
                 "same_collection": same_collection,
-                "genres": list(candidate.genres or [])[:4],
+                "genres": [
+                    normalize_genre(name) for name in (candidate.genres or [])[:4]
+                ],
             }
         )
     return {"seed": seed, "nodes": nodes}
+
+async def warm_stats() -> None:
+    """启动时后台预热词频统计，避免探索页首个请求等待全库聚合。"""
+    from app.db import async_session_factory
+
+    try:
+        async with async_session_factory() as db:
+            await _keyword_stats(db)
+            await _genre_stats(db)
+        logger.info("相关性词频统计已预热")
+    except Exception:
+        logger.warning("相关性词频统计预热失败", exc_info=True)

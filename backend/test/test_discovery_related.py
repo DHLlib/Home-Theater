@@ -100,3 +100,64 @@ async def test_unmatched_seed_returns_empty_graph(db_session) -> None:
 async def test_unknown_video_raises(db_session) -> None:
     with pytest.raises(LookupError):
         await related_for_video(db_session, 999999, limit=10)
+
+
+@pytest.mark.asyncio
+async def test_generic_keywords_do_not_connect_unrelated_works(
+    db_session, monkeypatch
+) -> None:
+    from app.services.discovery import relations as relations_module
+
+    seed = _video("流浪地球2", 2023, sources=2)
+    dexter = _video("嗜血法医：杀魔复生", 2026)
+    expanse = _video("苍穹浩瀚 第一季", 2015)
+    db_session.add_all([seed, dexter, expanse])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            _meta(
+                seed,
+                keywords=["based on novel or book", "father son relationship", "space station"],
+                genres=["科幻"],
+            ),
+            _meta(
+                dexter,
+                keywords=["based on novel or book", "father son relationship"],
+                genres=["剧情", "犯罪"],
+            ),
+            _meta(
+                expanse,
+                keywords=["based on novel or book", "space station"],
+                genres=["Sci-Fi & Fantasy"],
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    async def fake_keyword_stats(_db):
+        return (
+            {
+                "based on novel or book": 7103,
+                "father son relationship": 800,
+                "space station": 300,
+            },
+            78000,
+        )
+
+    async def fake_genre_stats(_db):
+        return (
+            {"剧情": 57383, "犯罪": 13665, "科幻": 9000},
+            100000,
+        )
+
+    monkeypatch.setattr(relations_module, "_keyword_stats", fake_keyword_stats)
+    monkeypatch.setattr(relations_module, "_genre_stats", fake_genre_stats)
+
+    result = await related_for_video(db_session, seed.id, limit=10)
+
+    titles = [node["title"] for node in result["nodes"]]
+    assert titles == ["苍穹浩瀚 第一季"]
+    assert result["nodes"][0]["shared_genres"] == ["科幻"]
+    assert "based on novel or book" not in result["nodes"][0]["shared_keywords"]
+
