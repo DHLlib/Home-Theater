@@ -25,6 +25,9 @@ MIN_SIMILARITY = 0.08
 IDF_FLOOR = 0.05
 STATS_TTL_SECONDS = 900
 
+# 解说、预告、花絮这类不是独立作品，作为「相关」没有意义
+NON_WORK_MARKERS = ("解说", "预告片", "花絮", "幕后", "特辑", "片段")
+
 # 这些关键词描述的是「改编来源 / 系列位置 / 家庭关系」，不是题材，
 # 不能用来判断两部片是否相关。
 NOISE_KEYWORDS = {
@@ -330,6 +333,11 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
                     if meta.media_type in ("movie", "tv")
                     else []
                 ),
+                *(
+                    [VideoMetaExternal.external_id != meta.external_id]
+                    if meta.external_id
+                    else []
+                ),
                 or_(*conditions),
             )
             .order_by(VideoMetaExternal.popularity.desc().nullslast())
@@ -337,8 +345,27 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         )
     ).scalars().all()
 
+    # 提前把候选对应的聚合行取出来：解说/预告这类标题只在聚合表里保留，
+    # 需要按聚合标题过滤，不能只看 TMDB 的规范标题。
+    candidate_keys = [candidate.work_key for candidate in candidates]
+    candidate_rows = (
+        await db.execute(
+            select(AggregatedVideoV3).where(
+                _aggregated_work_key().in_(candidate_keys)
+            )
+        )
+    ).scalars().all()
+    rows_by_key = {
+        work_key(row.norm_title, row.year): row for row in candidate_rows
+    }
+
     scored: list[tuple[float, float, VideoMetaExternal, list[str], list[str], bool]] = []
     for candidate in candidates:
+        row = rows_by_key.get(candidate.work_key)
+        if row is None:
+            continue
+        if any(marker in row.title for marker in NON_WORK_MARKERS):
+            continue
         candidate_vector = _feature_vector(
             candidate,
             keyword_df=keyword_df,
@@ -389,17 +416,9 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
     if not picked:
         return {"seed": seed, "nodes": []}
 
-    picked_keys = [item[2].work_key for item in picked]
-    rows = (
-        await db.execute(
-            select(AggregatedVideoV3).where(_aggregated_work_key().in_(picked_keys))
-        )
-    ).scalars().all()
-    by_key = {work_key(row.norm_title, row.year): row for row in rows}
-
     nodes = []
     for score, _popularity, candidate, shared_keywords, shared_genres, same_collection in picked:
-        row = by_key.get(candidate.work_key)
+        row = rows_by_key.get(candidate.work_key)
         if row is None:
             continue
         nodes.append(
