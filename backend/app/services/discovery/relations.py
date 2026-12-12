@@ -398,7 +398,7 @@ async def _recall_by_tags(
                 "JOIN aggregated_sources s ON s.aggregated_video_id = v.id "
                 "JOIN video_cache c "
                 "  ON c.site_id = s.site_id AND c.original_id = s.original_id "
-                "WHERE CAST(c.tags AS text[]) && CAST(:tags AS text[]) AND v.id <> :seed_id "
+                "WHERE c.tags && CAST(:tags AS text[]) AND v.id <> :seed_id "
                 "LIMIT :limit"
             ),
             {"tags": tags, "seed_id": seed_id, "limit": limit},
@@ -507,9 +507,12 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             )
         ).scalars().all()
 
-    tag_candidates = await _recall_by_tags(
-        db, video.id, seed_specific_tags, meta.media_type, CANDIDATE_LIMIT
-    )
+    # 关键词召回已经够用时不再走标签召回：标签召回要扫全库标签，成本更高。
+    tag_candidates: list[VideoMetaExternal] = []
+    if not keyword_candidates:
+        tag_candidates = await _recall_by_tags(
+            db, video.id, seed_specific_tags, meta.media_type, CANDIDATE_LIMIT
+        )
     merged: dict[str, VideoMetaExternal] = {
         candidate.work_key: candidate
         for candidate in keyword_candidates + tag_candidates
@@ -531,8 +534,10 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
     rows_by_key = {
         work_key(row.norm_title, row.year): row for row in candidate_rows
     }
-    tags_by_video = await _local_tags_by_video(
-        db, [row.id for row in candidate_rows]
+    tags_by_video = (
+        await _local_tags_by_video(db, [row.id for row in candidate_rows])
+        if seed_tags
+        else {}
     )
 
     tag_specific_ceiling = max(20, int(local_tag_total * LOCAL_TAG_DF_RATIO))
