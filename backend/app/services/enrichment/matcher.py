@@ -19,6 +19,15 @@ JUNK_TOKENS = (
     "速看", "混剪", "自压", "无删减", "完整版",
 )
 
+# 发布版本后缀：整段丢掉，避免「加长彩蛋版」把片名拖偏
+EDITION_RE = re.compile(
+    r"(?:加长彩蛋版|加长版|彩蛋版|导演剪辑版|未删减版|完整版|"
+    r"国配版|国语版|粤语版|原声版|中字版|高清版|蓝光版|"
+    r"重制版|修复版|纪念版|加长|彩蛋)\s*$",
+    re.IGNORECASE,
+)
+FULL_BRACKET_RE = re.compile(r"^[\(（\[【](.{1,80})[\)）\]】]$")
+
 BRACKET_RE = re.compile(r"[\(（\[【]([^\)）\]】]{1,24})[\)）\]】]")
 EXPLAIN_RE = re.compile(r"[\[\(【（]?\s*(影视解说|电影解说|解说|预告片|花絮|速看)\s*[\]\)】）]?")
 EPISODE_RE = re.compile(r"(?:更新至|第)\s*\d+\s*(?:集|话|期)|全\s*\d+\s*集")
@@ -48,10 +57,16 @@ def clean_title(raw: str) -> str:
     s = (raw or "").strip()
     if not s:
         return ""
+    # 【整部片名】这种包法先脱壳，不能因为里面出现「彩蛋」就把整段丢掉
+    full = FULL_BRACKET_RE.match(s)
+    if full:
+        s = full.group(1).strip()
 
     def _drop_junk_bracket(match: re.Match[str]) -> str:
         inner = match.group(1).casefold()
-        return " " if any(tok in inner for tok in JUNK_TOKENS) else match.group(0)
+        if any(tok in inner for tok in JUNK_TOKENS) or EDITION_RE.search(inner):
+            return " "
+        return match.group(0)
 
     s = BRACKET_RE.sub(_drop_junk_bracket, s)
     s = EXPLAIN_RE.sub(" ", s)
@@ -59,12 +74,13 @@ def clean_title(raw: str) -> str:
     previous = None
     while previous != s:
         previous = s
+        s = EDITION_RE.sub("", s.strip())
         s = TAIL_RE.sub("", s.strip())
     return s.strip(SEP).strip()
 
 
 def query_variants(raw: str) -> list[str]:
-    """生成搜索用变体：原样（清洗后）→ 去季/部 → 去地区前缀 → 去尾部年份。"""
+    """生成搜索用变体：原样 → 去版本后缀 → 去季/部 → 去冒号副标题 → 去地区前缀/年份。"""
     base = clean_title(raw)
     if not base:
         return []
@@ -72,6 +88,13 @@ def query_variants(raw: str) -> list[str]:
     stripped = SEASON_RE.sub("", base).strip()
     if stripped and stripped not in out:
         out.append(stripped)
+    for item in list(out):
+        for sep in ("：", ":"):
+            if sep not in item:
+                continue
+            prefix = item.split(sep, 1)[0].strip()
+            if len(prefix) >= 2 and prefix not in out:
+                out.append(prefix)
     for item in list(out):
         prefixed = REGION_PREFIX_RE.sub("", item).strip()
         if prefixed and prefixed not in out:

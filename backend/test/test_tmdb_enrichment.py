@@ -47,6 +47,20 @@ def test_clean_title_strips_language_and_quality() -> None:
     assert clean_title("流浪地球：飞跃2020特别版") == "流浪地球：飞跃2020特别版"
 
 
+def test_clean_title_unwraps_full_brackets_and_edition() -> None:
+    assert (
+        clean_title("【复仇者联盟4：终局之战加长彩蛋版】")
+        == "复仇者联盟4：终局之战"
+    )
+    assert clean_title("复仇者联盟4：终局之战彩蛋版") == "复仇者联盟4：终局之战"
+
+
+def test_query_variants_adds_colon_prefix() -> None:
+    variants = query_variants("【复仇者联盟4：终局之战加长彩蛋版】")
+    assert variants[0] == "复仇者联盟4：终局之战"
+    assert "复仇者联盟4" in variants
+
+
 def test_query_variants_handles_season_and_region_prefix() -> None:
     assert "真正的侦探" in query_variants("真正的侦探 第二季")
     assert "我可能不会爱你" in query_variants("日版我可能不会爱你")

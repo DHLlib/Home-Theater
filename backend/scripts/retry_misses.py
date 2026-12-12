@@ -68,6 +68,8 @@ def build_query(args):
         conditions.append(VideoEnrichmentMiss.attempts <= args.max_attempts)
     if args.latin_only:
         conditions.append(AggregatedVideoV3.title.op("~")("[A-Za-z]"))
+    if args.title_regex:
+        conditions.append(AggregatedVideoV3.title.op("~")(args.title_regex))
     if args.max_year > 0:
         conditions.append(AggregatedVideoV3.year <= args.max_year)
     stmt = (
@@ -96,6 +98,7 @@ async def main() -> None:
     parser.add_argument("--include-yearless", action="store_true")
     parser.add_argument("--latin-only", action="store_true")
     parser.add_argument("--max-year", type=int, default=0)
+    parser.add_argument("--title-regex", default="")
     parser.add_argument("--after-id", type=int, default=0)
     parser.add_argument("--rps", type=float, default=10.0)
     parser.add_argument("--concurrency", type=int, default=6)
