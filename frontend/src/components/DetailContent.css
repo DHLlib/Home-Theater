@@ -130,6 +130,12 @@ button.dc-tag:hover {
   color: var(--primary);
 }
 
+.dc-intro-source {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .dc-intro {
   margin: 2px 0 0;
   font-size: 14px;

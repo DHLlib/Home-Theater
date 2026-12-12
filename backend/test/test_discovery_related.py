@@ -24,6 +24,7 @@ def _meta(
     collection_name: str | None = None,
     popularity: float = 10.0,
     media_type: str = "movie",
+    intro: str | None = None,
 ) -> VideoMetaExternal:
     return VideoMetaExternal(
         provider="tmdb",
@@ -32,6 +33,7 @@ def _meta(
         media_type=media_type,
         title_zh=video.title,
         year=video.year,
+        intro=intro,
         keywords=keywords,
         genres=genres,
         collection_id=collection_id,
@@ -121,6 +123,7 @@ async def test_meta_for_video_exposes_tags(db_session) -> None:
             genres=["科幻", "冒险"],
             collection_id=10,
             collection_name="沙丘",
+            intro="来自 TMDB 的简介",
         )
     )
     await db_session.commit()
@@ -131,6 +134,7 @@ async def test_meta_for_video_exposes_tags(db_session) -> None:
     assert data["genres"] == ["科幻", "冒险"]
     assert data["keywords"] == ["desert", "space"]
     assert data["collection"] == "沙丘"
+    assert data["intro"] == "来自 TMDB 的简介"
 
     with pytest.raises(LookupError):
         await meta_for_video(db_session, 999999)

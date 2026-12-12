@@ -242,6 +242,29 @@ describe("DetailContent 详情空态与失败态", () => {
     await userEvent.click(screen.getByRole("button", { name: "+1" }));
     expect(screen.getByText("circus")).toBeInTheDocument();
   });
+  it("本地没有简介时回退到 TMDB 简介", async () => {
+    mocks.useDetailQuery.mockReturnValue(
+      queryState({ data: { title: item.title, year: null, sources: [sourceDetail] } })
+    );
+    mocks.getVideoMeta.mockResolvedValue({
+      id: 40242,
+      title: item.title,
+      year: null,
+      poster_url: null,
+      source_count: 1,
+      matched: true,
+      media_type: "movie",
+      genres: [],
+      keywords: [],
+      collection: null,
+      intro: "这是 TMDB 的简介。",
+    });
+
+    renderDetail();
+
+    expect(await screen.findByText("这是 TMDB 的简介。")).toBeInTheDocument();
+    expect(screen.getByText("简介来自 TMDB")).toBeInTheDocument();
+  });
 });
 
 describe("useDetailQuery 请求条件与缓存键", () => {

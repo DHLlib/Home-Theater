@@ -697,6 +697,7 @@ export interface DiscoverySeed {
   media_type?: string | null;
   genres: string[];
   keywords: string[];
+  intro?: string | null;
   collection: string | null;
 }
 

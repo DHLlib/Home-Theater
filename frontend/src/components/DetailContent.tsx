@@ -186,6 +186,10 @@ export default function DetailContent({
     enabled: item.id != null,
     staleTime: 10 * 60 * 1000,
   });
+  const localIntro = detail[0]?.intro ? cleanIntro(detail[0].intro) : "";
+  const externalIntro = externalMeta?.intro?.trim() ?? "";
+  const introText = localIntro || externalIntro;
+  const introFromTmdb = !localIntro && Boolean(externalIntro);
   const analysisAllowed = playbackFeatures?.media_analysis ?? true;
   const playSources = useMemo(
     () => playSourceResponse?.sources ?? [],
@@ -596,8 +600,13 @@ export default function DetailContent({
                 )}
               </div>
             )}
-          {detail[0]?.intro && (
-            <p className="dc-intro">{cleanIntro(detail[0].intro)}</p>
+          {introText && (
+            <>
+              <p className="dc-intro">{introText}</p>
+              {introFromTmdb && (
+                <p className="dc-intro-source">简介来自 TMDB</p>
+              )}
+            </>
           )}
           {!isSheet && actionBar}
 

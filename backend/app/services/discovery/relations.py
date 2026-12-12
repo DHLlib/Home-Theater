@@ -223,6 +223,7 @@ def _seed_payload(video: AggregatedVideoV3, meta: VideoMetaExternal | None) -> d
         ][:12]
         if meta
         else [],
+        "intro": (meta.intro or None) if meta else None,
         "collection": meta.collection_name if meta else None,
     }
 
