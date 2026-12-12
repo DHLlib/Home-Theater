@@ -82,6 +82,7 @@ def build_detail_entry(site_id: int, item: dict) -> dict:
         "actors": item.get("actors"),
         "director": item.get("director"),
         "play_url_raw": item.get("play_url_raw", ""),
+        "tags": item.get("tags"),
         "source_updated_at": item.get("updated_at"),
         "has_detail": True,
         "cached_at": _utcnow(),

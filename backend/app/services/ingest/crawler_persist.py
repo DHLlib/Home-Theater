@@ -91,6 +91,7 @@ async def upsert_detail_fields(db: AsyncSession, entry: dict):
             "actors": entry.get("actors"),
             "director": entry.get("director"),
             "play_url_raw": entry.get("play_url_raw"),
+            "tags": entry.get("tags"),
             "source_updated_at": entry.get("source_updated_at"),
             "has_detail": True,
             "cached_at": entry.get("cached_at"),
@@ -238,6 +239,7 @@ async def batch_upsert_detail_fields(
                     "actors": stmt.excluded.actors,
                     "director": stmt.excluded.director,
                     "play_url_raw": stmt.excluded.play_url_raw,
+                    "tags": stmt.excluded.tags,
                     "has_detail": stmt.excluded.has_detail,
                     "detail_error": None,
                     "detail_failed_at": None,
@@ -274,6 +276,7 @@ async def batch_upsert_detail_fields(
             "actors": stmt.excluded.actors,
             "director": stmt.excluded.director,
             "play_url_raw": stmt.excluded.play_url_raw,
+            "tags": stmt.excluded.tags,
             "has_detail": stmt.excluded.has_detail,
             # 保留 list 阶段分类信息（videolist 不返回 type_id）
             "type_id": stmt.excluded.type_id,

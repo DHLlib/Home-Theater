@@ -556,6 +556,22 @@ async def _ensure_relation_indexes() -> None:
         )
 
 
+async def _ensure_local_tag_columns() -> None:
+    """资源站标签列（幂等）：VideoCache.tags 用于本地标签扩源。"""
+    from sqlalchemy import text
+
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("ALTER TABLE video_cache ADD COLUMN IF NOT EXISTS tags text[]")
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_video_cache_tags_gin "
+                "ON video_cache USING gin (tags)"
+            )
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
@@ -567,6 +583,7 @@ async def lifespan(app: FastAPI):
     await _ensure_enrichment_schema()
     await init_db()
     await _ensure_relation_indexes()
+    await _ensure_local_tag_columns()
     try:
         from app.services.discovery.relations import warm_stats
 

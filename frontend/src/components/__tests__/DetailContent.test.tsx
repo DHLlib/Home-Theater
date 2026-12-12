@@ -229,6 +229,7 @@ describe("DetailContent 详情空态与失败态", () => {
         "tentacle",
         "circus",
       ],
+      local_tags: ["古装"],
       collection: "007",
     });
 
@@ -236,6 +237,7 @@ describe("DetailContent 详情空态与失败态", () => {
 
     expect(await screen.findByText("动作")).toBeInTheDocument();
     expect(screen.getByText("spy")).toBeInTheDocument();
+    expect(screen.getByText("古装")).toBeInTheDocument();
     expect(screen.getByText("合集《007》")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "+1" })).toBeInTheDocument();
 

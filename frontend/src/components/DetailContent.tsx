@@ -589,6 +589,14 @@ export default function DetailContent({
                       : `+${externalMeta.keywords.length - 8}`}
                   </button>
                 )}
+                {(externalMeta.local_tags ?? [])
+                  .filter((tag) => !externalMeta.genres.includes(tag))
+                  .slice(0, 6)
+                  .map((tag) => (
+                    <span key={`local-${tag}`} className="dc-tag is-local">
+                      {tag}
+                    </span>
+                  ))}
                 {item.id != null && (
                   <button
                     type="button"

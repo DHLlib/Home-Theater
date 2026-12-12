@@ -125,6 +125,10 @@ button.dc-tag:hover {
   color: var(--text-primary);
 }
 
+.dc-tag.is-local {
+  border-style: dashed;
+}
+
 .dc-tag.is-explore {
   margin-left: auto;
   color: var(--primary);

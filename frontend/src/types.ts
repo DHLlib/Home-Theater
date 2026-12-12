@@ -697,6 +697,7 @@ export interface DiscoverySeed {
   media_type?: string | null;
   genres: string[];
   keywords: string[];
+  local_tags?: string[];
   intro?: string | null;
   collection: string | null;
 }
@@ -711,6 +712,7 @@ export interface DiscoveryNode {
   media_type?: string | null;
   shared_keywords: string[];
   shared_genres: string[];
+  shared_tags?: string[];
   same_collection: boolean;
   genres: string[];
 }

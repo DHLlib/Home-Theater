@@ -205,7 +205,11 @@ export default function ConstellationGraph({
         mediaType: node.media_type ?? null,
         seed: false,
         weight: node.score,
-        shared: [...node.shared_keywords, ...node.shared_genres],
+        shared: [
+          ...node.shared_keywords,
+          ...node.shared_genres,
+          ...(node.shared_tags ?? []),
+        ],
         radius: 22 + 8 * (node.score / maxScore),
       })),
     ];

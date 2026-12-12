@@ -23,6 +23,7 @@ import asyncio
 import httpx
 
 from app.services.shared.tls import get_ssl_context
+from app.services.sources.tags import clean_tags
 
 from app.constants import (
     DEFAULT_USER_AGENT,
@@ -346,6 +347,7 @@ class SourceClient:
             "director": raw.get("vod_director"),
             "play_url_raw": _convert_play_url(play_raw, play_from),
             "download_url_raw": _convert_play_url(down_raw, down_from),
+            "tags": clean_tags(raw.get("vod_tag"), raw.get("vod_class")),
             "updated_at": raw.get("vod_time") or raw.get("last"),
         }
 
