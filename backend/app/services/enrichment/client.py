@@ -182,7 +182,7 @@ class TmdbClient:
     async def details(self, media_type: str, tmdb_id: str, language: str = "zh-CN") -> dict:
         return await self._get(
             f"/{media_type}/{tmdb_id}",
-            params={"language": language, "append_to_response": "keywords"},
+            params={"language": language, "append_to_response": "keywords,credits"},
         )
 
     async def alternative_titles(self, media_type: str, tmdb_id: str) -> list[str]:

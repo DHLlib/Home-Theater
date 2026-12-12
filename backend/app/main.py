@@ -570,6 +570,25 @@ async def _ensure_local_tag_columns() -> None:
                 "ON video_cache USING gin (tags)"
             )
         )
+        for column in ("cast_ids", "cast_names", "director_ids", "director_names"):
+            await conn.execute(
+                text(
+                    f"ALTER TABLE video_meta_external "
+                    f"ADD COLUMN IF NOT EXISTS {column} text[]"
+                )
+            )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_meta_cast_ids_gin "
+                "ON video_meta_external USING gin (cast_ids)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_meta_director_ids_gin "
+                "ON video_meta_external USING gin (director_ids)"
+            )
+        )
 
 
 @asynccontextmanager

@@ -98,8 +98,16 @@
 - 后台静默补全，不影响列表和播放；补全结果存 `video_meta_external`，未命中记 `video_enrichment_misses`；
 - 作品身份用稳定的 `norm_title + 年份`（`work_key`），聚合行 id 变化不会导致重复补全；
 - 初次全量扫描自动启动、可断点续跑；后续聚合新增作品自动入队；
-- 存类型、关键词、合集、中文简介，并对歧义标题做多策略匹配；
+- 存类型、关键词、合集、中文简介，以及 cast / director 的 **TMDB person ID** 和本地化姓名；
+- 人物相关性按 person ID 匹配，中英文名、译名差异不会影响结果；本地演员名只作为未补全作品的兜底；
 - 未配置 `TMDB_API_KEY` 时自动关闭，核心功能不受影响。
+
+人物 ID 回填（只补 credits，不改其它字段）：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe scripts\backfill_credits.py --limit 20000
+```
 
 ### 相关性计算
 

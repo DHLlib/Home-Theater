@@ -799,6 +799,19 @@ async def _persist(
     keywords = [row.get("name") for row in keyword_rows if row.get("name")][:20]
     genres = [row.get("name") for row in (details.get("genres") or []) if row.get("name")]
     collection = details.get("belongs_to_collection") or {}
+    credits = details.get("credits") or {}
+    cast_rows = [
+        row for row in (credits.get("cast") or []) if row.get("id")
+    ][:12]
+    director_rows = [
+        row
+        for row in (credits.get("crew") or [])
+        if row.get("job") == "Director" and row.get("id")
+    ][:4]
+    cast_ids = [str(row["id"]) for row in cast_rows]
+    cast_names = [row.get("name") or "" for row in cast_rows]
+    director_ids = [str(row["id"]) for row in director_rows]
+    director_names = [row.get("name") or "" for row in director_rows]
 
     values = {
         "external_id": tmdb_id,
@@ -815,6 +828,10 @@ async def _persist(
         "collection_name": collection.get("name"),
         "poster_path": details.get("poster_path"),
         "popularity": details.get("popularity"),
+        "cast_ids": cast_ids or None,
+        "cast_names": cast_names or None,
+        "director_ids": director_ids or None,
+        "director_names": director_names or None,
     }
     now = _utcnow()
 

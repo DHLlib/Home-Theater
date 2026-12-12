@@ -572,8 +572,9 @@ def _score(
     similarity: float,
     shared_tags: list[str],
     specific_tag_count: int,
-    shared_directors: list[str],
-    shared_actors: list[str],
+    shared_director_count: int,
+    shared_cast_count: int,
+    people_labels: list[str],
     keyword_df: dict[str, int],
     keyword_total: int,
     genre_df: dict[str, int],
@@ -604,9 +605,12 @@ def _score(
 
     qualified = (
         same_collection
-        or bool(shared_directors)
-        or len(shared_actors) >= 2
-        or (bool(shared_actors) and (bool(shared_genres) or bool(shared_tags)))
+        or shared_director_count > 0
+        or shared_cast_count >= 2
+        or (
+            shared_cast_count >= 1
+            and (bool(shared_genres) or bool(shared_tags))
+        )
         or len(specific_keywords) >= 2
         or (
             bool(specific_keywords)
@@ -622,20 +626,17 @@ def _score(
         1.0,
         similarity
         + (COLLECTION_BONUS if same_collection else 0.0)
-        + (DIRECTOR_BONUS if shared_directors else 0.0),
+        + (DIRECTOR_BONUS if shared_director_count > 0 else 0.0),
     )
     display_keywords = sorted(
         signal_keywords, key=lambda word: keyword_df.get(word, 0)
     )[:4]
-    shared_people = [
-        f"导演 {name}" for name in shared_directors[:2]
-    ] + [f"演员 {name}" for name in shared_actors[:2]]
     return (
         score,
         display_keywords,
         shared_genres[:3],
         shared_tags[:4],
-        shared_people,
+        people_labels[:4],
         same_collection,
     )
 
@@ -677,6 +678,86 @@ async def _recall_by_tags(
         await db.execute(
             select(VideoMetaExternal)
             .where(*conditions)
+            .order_by(VideoMetaExternal.popularity.desc().nullslast())
+            .limit(limit)
+        )
+    ).scalars().all()
+
+
+def _tmdb_people(meta: VideoMetaExternal) -> dict:
+    cast_ids = list(meta.cast_ids or [])
+    director_ids = list(meta.director_ids or [])
+    names: dict[str, str] = {}
+    for ids, names_list in (
+        (cast_ids, meta.cast_names or []),
+        (director_ids, meta.director_names or []),
+    ):
+        for index, person_id in enumerate(ids):
+            if person_id not in names and index < len(names_list):
+                names[person_id] = names_list[index]
+    return {
+        "cast_ids": cast_ids,
+        "director_ids": director_ids,
+        "names": names,
+    }
+
+
+def _tmdb_people_weights(people: dict) -> dict[str, float]:
+    weights: dict[str, float] = {}
+    for person_id in people.get("director_ids", []):
+        weights[f"td:{person_id}"] = 1.2
+    for person_id in people.get("cast_ids", []):
+        weights[f"tc:{person_id}"] = 0.6
+    return weights
+
+
+async def _recall_by_people_ids(
+    db,
+    seed_key: str,
+    cast_ids: list[str],
+    director_ids: list[str],
+    media_type: str | None,
+    limit: int,
+) -> list[VideoMetaExternal]:
+    """用 TMDB person ID 召回候选；ID 不受中英文名影响。"""
+    if not cast_ids and not director_ids:
+        return []
+    conditions = []
+    params: dict = {"seed_key": seed_key, "limit": limit}
+    if cast_ids:
+        conditions.append(
+            "m.cast_ids && CAST(:cast_ids AS text[])"
+        )
+        params["cast_ids"] = cast_ids
+    if director_ids:
+        conditions.append(
+            "m.director_ids && CAST(:director_ids AS text[])"
+        )
+        params["director_ids"] = director_ids
+    rows = (
+        await db.execute(
+            text(
+                "SELECT m.work_key FROM video_meta_external m "
+                "WHERE m.provider = 'tmdb' AND m.work_key <> :seed_key "
+                f"AND ({' OR '.join(conditions)}) "
+                "LIMIT :limit"
+            ),
+            params,
+        )
+    ).all()
+    keys = [row[0] for row in rows]
+    if not keys:
+        return []
+    query = [
+        VideoMetaExternal.provider == PROVIDER,
+        VideoMetaExternal.work_key.in_(keys),
+    ]
+    if media_type in ("movie", "tv"):
+        query.append(VideoMetaExternal.media_type == media_type)
+    return (
+        await db.execute(
+            select(VideoMetaExternal)
+            .where(*query)
             .order_by(VideoMetaExternal.popularity.desc().nullslast())
             .limit(limit)
         )
@@ -767,13 +848,25 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         tag: _idf(local_tag_df.get(tag, 0), local_tag_total) * LOCAL_TAG_FACTOR
         for tag in seed_tags
     }
-    actor_df, director_df, actor_total, director_total = await _people_stats(db)
-    seed_people = (await _local_people_by_video(db, [video.id])).get(
-        video.id, {"actors": [], "directors": []}
+    seed_tmdb_people = _tmdb_people(meta)
+    use_tmdb_people = bool(
+        seed_tmdb_people["cast_ids"] or seed_tmdb_people["director_ids"]
     )
-    seed_people_weights = _people_weights(
-        seed_people, actor_df, director_df, actor_total, director_total
-    )
+    seed_people: dict[str, list[str]] = {"actors": [], "directors": []}
+    if use_tmdb_people:
+        seed_people_weights = _tmdb_people_weights(seed_tmdb_people)
+        actor_df: dict[str, int] = {}
+        director_df: dict[str, int] = {}
+        actor_total = 1
+        director_total = 1
+    else:
+        actor_df, director_df, actor_total, director_total = await _people_stats(db)
+        seed_people = (await _local_people_by_video(db, [video.id])).get(
+            video.id, {"actors": [], "directors": []}
+        )
+        seed_people_weights = _people_weights(
+            seed_people, actor_df, director_df, actor_total, director_total
+        )
 
     # 候选只用足够稀有的关键词去召回：泛标签召回的是全库热度榜，没有意义
     recall_ceiling = max(200, int(keyword_total * 0.08))
@@ -832,7 +925,16 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             db, video.id, seed_specific_tags, meta.media_type, CANDIDATE_LIMIT
         )
     people_candidates: list[VideoMetaExternal] = []
-    if seed_people["actors"] or seed_people["directors"]:
+    if use_tmdb_people:
+        people_candidates = await _recall_by_people_ids(
+            db,
+            key,
+            seed_tmdb_people["cast_ids"],
+            seed_tmdb_people["director_ids"],
+            meta.media_type,
+            CANDIDATE_LIMIT,
+        )
+    elif seed_people["actors"] or seed_people["directors"]:
         people_candidates = await _recall_by_people(
             db,
             video.id,
@@ -869,7 +971,10 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
     )
     people_by_video = (
         await _local_people_by_video(db, [row.id for row in candidate_rows])
-        if (seed_people["actors"] or seed_people["directors"])
+        if (
+            not use_tmdb_people
+            and (seed_people["actors"] or seed_people["directors"])
+        )
         else {}
     )
 
@@ -900,9 +1005,55 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         candidate_people = people_by_video.get(
             row.id, {"actors": [], "directors": []}
         )
-        candidate_people_weights = _people_weights(
-            candidate_people, actor_df, director_df, actor_total, director_total
-        )
+        if use_tmdb_people:
+            candidate_tmdb = _tmdb_people(candidate)
+            candidate_people_weights = _tmdb_people_weights(candidate_tmdb)
+            shared_director_ids = sorted(
+                set(seed_tmdb_people["director_ids"]).intersection(
+                    candidate_tmdb["director_ids"]
+                )
+            )
+            shared_cast_ids = sorted(
+                set(seed_tmdb_people["cast_ids"]).intersection(
+                    candidate_tmdb["cast_ids"]
+                )
+            )
+            name_map = {
+                **seed_tmdb_people["names"],
+                **candidate_tmdb["names"],
+            }
+            people_labels = [
+                f"导演 {name_map.get(person_id, person_id)}"
+                for person_id in shared_director_ids[:2]
+            ] + [
+                f"演员 {name_map.get(person_id, person_id)}"
+                for person_id in shared_cast_ids[:2]
+            ]
+            shared_director_count = len(shared_director_ids)
+            shared_cast_count = len(shared_cast_ids)
+        else:
+            candidate_people_weights = _people_weights(
+                candidate_people,
+                actor_df,
+                director_df,
+                actor_total,
+                director_total,
+            )
+            shared_directors = sorted(
+                set(seed_people["directors"]).intersection(
+                    candidate_people["directors"]
+                )
+            )
+            shared_actors = sorted(
+                set(seed_people["actors"]).intersection(
+                    candidate_people["actors"]
+                )
+            )
+            people_labels = [
+                f"导演 {name}" for name in shared_directors[:2]
+            ] + [f"演员 {name}" for name in shared_actors[:2]]
+            shared_director_count = len(shared_directors)
+            shared_cast_count = len(shared_actors)
         candidate_vector = _feature_vector(
             candidate,
             keyword_df=keyword_df,
@@ -920,14 +1071,6 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             for tag in shared_tags
             if local_tag_df.get(tag, 0) <= tag_specific_ceiling
         )
-        shared_directors = sorted(
-            set(seed_people["directors"]).intersection(
-                candidate_people["directors"]
-            )
-        )
-        shared_actors = sorted(
-            set(seed_people["actors"]).intersection(candidate_people["actors"])
-        )
         result = _score(
             candidate,
             keywords,
@@ -936,8 +1079,9 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             similarity=similarity,
             shared_tags=shared_tags,
             specific_tag_count=specific_tag_count,
-            shared_directors=shared_directors,
-            shared_actors=shared_actors,
+            shared_director_count=shared_director_count,
+            shared_cast_count=shared_cast_count,
+            people_labels=people_labels,
             keyword_df=keyword_df,
             keyword_total=keyword_total,
             genre_df=genre_df,

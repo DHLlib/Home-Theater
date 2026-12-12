@@ -98,8 +98,16 @@ Two-level system categories: top-level categories only group things; only leaf c
 - silent background enrichment; results live in `video_meta_external`, misses in `video_enrichment_misses`;
 - works are identified by a stable `work_key` (`norm_title + year`), so changing aggregated row ids does not trigger re-enrichment;
 - the initial full scan starts automatically and is resumable; newly aggregated works are enqueued automatically;
-- stores genres, keywords, collection and a Chinese overview, with multi-strategy matching for ambiguous titles;
+- stores genres, keywords, collection, a Chinese overview, plus TMDB **person IDs** and localized names for cast/director;
+- people relevance matches by person ID, so Chinese/English names and translations do not matter; local actor names are only a fallback for works without credits;
 - without `TMDB_API_KEY` enrichment disables itself; core features keep working.
+
+Backfill person IDs (credits only, no other fields):
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe scripts\backfill_credits.py --limit 20000
+```
 
 ### Relevance
 

@@ -629,6 +629,10 @@ class VideoMetaExternal(Base):
     collection_name: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     poster_path: Mapped[Optional[str]] = mapped_column(String, nullable=True)
     popularity: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    cast_ids: Mapped[Optional[list[str]]] = mapped_column(ARRAY(Text), nullable=True)
+    cast_names: Mapped[Optional[list[str]]] = mapped_column(ARRAY(Text), nullable=True)
+    director_ids: Mapped[Optional[list[str]]] = mapped_column(ARRAY(Text), nullable=True)
+    director_names: Mapped[Optional[list[str]]] = mapped_column(ARRAY(Text), nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
 
 

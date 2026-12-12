@@ -31,6 +31,10 @@ def _meta(
     popularity: float = 10.0,
     media_type: str = "movie",
     intro: str | None = None,
+    cast_ids: list[str] | None = None,
+    cast_names: list[str] | None = None,
+    director_ids: list[str] | None = None,
+    director_names: list[str] | None = None,
 ) -> VideoMetaExternal:
     return VideoMetaExternal(
         provider="tmdb",
@@ -45,6 +49,10 @@ def _meta(
         collection_id=collection_id,
         collection_name=collection_name,
         popularity=popularity,
+        cast_ids=cast_ids,
+        cast_names=cast_names,
+        director_ids=director_ids,
+        director_names=director_names,
     )
 
 
@@ -259,6 +267,42 @@ async def test_shared_director_creates_edge(db_session, monkeypatch) -> None:
     assert [node["id"] for node in result["nodes"]] == [candidate.id]
     assert "导演 王五" in result["nodes"][0]["shared_people"]
     rel._people_stats_cache.clear()
+
+
+@pytest.mark.asyncio
+async def test_tmdb_person_ids_create_edge_without_local_names(db_session) -> None:
+    seed = _video("Seed Ids", 2024, sources=2)
+    candidate = _video("Candidate Ids", 2023, sources=2)
+    db_session.add_all([seed, candidate])
+    await db_session.flush()
+    db_session.add_all(
+        [
+            _meta(
+                seed,
+                keywords=[],
+                genres=[],
+                cast_ids=["1", "2"],
+                cast_names=["刘德华", "梁朝伟"],
+                director_ids=["9"],
+                director_names=["杜琪峰"],
+            ),
+            _meta(
+                candidate,
+                keywords=[],
+                genres=[],
+                cast_ids=["1", "2"],
+                cast_names=["刘德华", "梁朝伟"],
+                director_ids=["9"],
+                director_names=["杜琪峰"],
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    result = await related_for_video(db_session, seed.id, limit=5)
+
+    assert [node["id"] for node in result["nodes"]] == [candidate.id]
+    assert "导演 杜琪峰" in result["nodes"][0]["shared_people"]
 
 
 @pytest.mark.asyncio
