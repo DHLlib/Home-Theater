@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import re
@@ -39,7 +40,7 @@ ACTOR_FACTOR = 0.45
 DIRECTOR_FACTOR = 0.7
 PEOPLE_IDF_CAP = 4.0
 DIRECTOR_BONUS = 0.15
-STATS_TTL_SECONDS = 900
+STATS_TTL_SECONDS = 6 * 3600
 
 PEOPLE_PLACEHOLDERS = {
     "暂无",
@@ -177,9 +178,11 @@ def _cosine(seed: dict[str, float], candidate: dict[str, float]) -> float:
     return dot / (seed_norm * candidate_norm)
 
 
-async def _keyword_stats(db) -> tuple[dict[str, int], int]:
+async def _keyword_stats(
+    db, *, force: bool = False
+) -> tuple[dict[str, int], int]:
     cached = _keyword_stats_cache.get(PROVIDER)
-    if cached and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+    if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
         return cached[1], cached[2]
     rows = (
         await db.execute(
@@ -206,9 +209,11 @@ async def _keyword_stats(db) -> tuple[dict[str, int], int]:
     return stats, total
 
 
-async def _genre_stats(db) -> tuple[dict[str, int], int]:
+async def _genre_stats(
+    db, *, force: bool = False
+) -> tuple[dict[str, int], int]:
     cached = _genre_stats_cache.get(PROVIDER)
-    if cached and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+    if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
         return cached[1], cached[2]
     rows = (
         await db.execute(
@@ -235,9 +240,11 @@ async def _genre_stats(db) -> tuple[dict[str, int], int]:
     return stats, total
 
 
-async def _local_tag_stats(db) -> tuple[dict[str, int], int]:
+async def _local_tag_stats(
+    db, *, force: bool = False
+) -> tuple[dict[str, int], int]:
     cached = _local_tag_stats_cache.get(PROVIDER)
-    if cached and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+    if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
         return cached[1], cached[2]
     rows = (
         await db.execute(
@@ -330,9 +337,11 @@ def _clean_people(raw: str | None, limit: int) -> list[str]:
 
 async def _people_stats(
     db,
+    *,
+    force: bool = False,
 ) -> tuple[dict[str, int], dict[str, int], int, int]:
     cached = _people_stats_cache.get(PROVIDER)
-    if cached and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+    if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
         return cached[1], cached[2], cached[3], cached[4]
     rows = (
         await db.execute(
@@ -1178,16 +1187,23 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         )
     return {"seed": seed, "nodes": nodes}
 
-async def warm_stats() -> None:
-    """启动时后台预热词频统计，避免探索页首个请求等待全库聚合。"""
+async def warm_stats(*, force: bool = False) -> None:
+    """后台预热词频统计，避免探索页首个请求等待全库聚合。"""
     from app.db import async_session_factory
 
     try:
         async with async_session_factory() as db:
-            await _keyword_stats(db)
-            await _genre_stats(db)
-            await _local_tag_stats(db)
-            await _people_stats(db)
-        logger.info("相关性词频统计已预热")
+            await _keyword_stats(db, force=force)
+            await _genre_stats(db, force=force)
+            await _local_tag_stats(db, force=force)
+            await _people_stats(db, force=force)
+        logger.info("相关性词频统计已%s", "刷新" if force else "预热")
     except Exception:
         logger.warning("相关性词频统计预热失败", exc_info=True)
+
+
+async def stats_refresh_loop(interval_seconds: int = 2 * 3600) -> None:
+    """周期刷新词频统计；TTL 未到也强制重算，避免下一个请求冷启动。"""
+    while True:
+        await asyncio.sleep(interval_seconds)
+        await warm_stats(force=True)

@@ -604,9 +604,12 @@ async def lifespan(app: FastAPI):
     await _ensure_relation_indexes()
     await _ensure_local_tag_columns()
     try:
-        from app.services.discovery.relations import warm_stats
+        from app.services.discovery.relations import stats_refresh_loop, warm_stats
 
         asyncio.create_task(warm_stats(), name="relation-stats-warmup")
+        asyncio.create_task(
+            stats_refresh_loop(), name="relation-stats-refresh"
+        )
     except Exception:
         logging.getLogger(__name__).warning("相关性词频预热启动失败", exc_info=True)
     # 重启前遗留的 running 补全任务恢复为 interrupted（在调度器启动前完成）
