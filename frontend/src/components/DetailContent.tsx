@@ -188,8 +188,8 @@ export default function DetailContent({
   });
   const localIntro = detail[0]?.intro ? cleanIntro(detail[0].intro) : "";
   const externalIntro = externalMeta?.intro?.trim() ?? "";
-  const introText = localIntro || externalIntro;
-  const introFromTmdb = !localIntro && Boolean(externalIntro);
+  const introText = externalIntro || localIntro;
+  const introFromTmdb = Boolean(externalIntro);
   const analysisAllowed = playbackFeatures?.media_analysis ?? true;
   const playSources = useMemo(
     () => playSourceResponse?.sources ?? [],

@@ -265,6 +265,36 @@ describe("DetailContent 详情空态与失败态", () => {
     expect(await screen.findByText("这是 TMDB 的简介。")).toBeInTheDocument();
     expect(screen.getByText("简介来自 TMDB")).toBeInTheDocument();
   });
+  it("TMDB 简介优先于本地简介", async () => {
+    mocks.useDetailQuery.mockReturnValue(
+      queryState({
+        data: {
+          title: item.title,
+          year: null,
+          sources: [{ ...sourceDetail, intro: "本地简介" }],
+        },
+      })
+    );
+    mocks.getVideoMeta.mockResolvedValue({
+      id: 40242,
+      title: item.title,
+      year: null,
+      poster_url: null,
+      source_count: 1,
+      matched: true,
+      media_type: "movie",
+      genres: [],
+      keywords: [],
+      collection: null,
+      intro: "TMDB 简介",
+    });
+
+    renderDetail();
+
+    expect(await screen.findByText("TMDB 简介")).toBeInTheDocument();
+    expect(screen.getByText("简介来自 TMDB")).toBeInTheDocument();
+    expect(screen.queryByText("本地简介")).not.toBeInTheDocument();
+  });
 });
 
 describe("useDetailQuery 请求条件与缓存键", () => {
