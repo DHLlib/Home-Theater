@@ -233,6 +233,47 @@
   backdrop-filter: blur(8px);
 }
 
+.explore-card-toggle {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.explore-card-toggle:hover {
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+
+.explore-card-toggle svg {
+  transition: transform 0.2s ease;
+}
+
+.explore-card.is-collapsed .explore-card-toggle svg {
+  transform: rotate(180deg);
+}
+
+.explore-card.is-collapsed .explore-card-meta,
+.explore-card.is-collapsed .explore-card-tags,
+.explore-card.is-collapsed .explore-card-note {
+  display: none;
+}
+
+.explore-card.is-collapsed {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
 .explore-card-kicker {
   margin: 0;
   color: var(--text-muted);
@@ -245,6 +286,7 @@
   align-items: baseline;
   gap: 8px;
   margin: 6px 0 0;
+  padding-right: 26px;
   color: var(--text-primary);
   font-size: 17px;
   font-weight: 650;

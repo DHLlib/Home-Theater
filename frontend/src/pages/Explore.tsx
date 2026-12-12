@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { searchVideos } from "../api/videos";
 import { getRelatedVideos } from "../api/discovery";
 import ConstellationGraph from "../components/explore/ConstellationGraph";
+import { ChevronDownIcon } from "../components/icons";
 import { formatNumber } from "../components/ops/ops";
 import PosterImage from "../components/PosterImage";
 import type { AggregatedVideo, DiscoveryRelated } from "../types";
@@ -13,6 +14,7 @@ const EXAMPLES = ["沙丘", "流浪地球", "请回答1988"];
 export default function Explore() {
   const [searchParams, setSearchParams] = useSearchParams();
   const seedId = Number(searchParams.get("video")) || null;
+  const [cardCollapsed, setCardCollapsed] = useState(false);
 
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<AggregatedVideo[]>([]);
@@ -209,7 +211,16 @@ export default function Explore() {
           )}
 
           {seed && (
-            <aside className="explore-card">
+            <aside className={`explore-card${cardCollapsed ? " is-collapsed" : ""}`}>
+              <button
+                type="button"
+                className="explore-card-toggle"
+                aria-label={cardCollapsed ? "展开详情卡" : "折叠详情卡"}
+                aria-expanded={!cardCollapsed}
+                onClick={() => setCardCollapsed((value) => !value)}
+              >
+                <ChevronDownIcon />
+              </button>
               <p className="explore-card-kicker">当前中心</p>
               <h2>
                 {seed.title}

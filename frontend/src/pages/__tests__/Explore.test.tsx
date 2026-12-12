@@ -86,6 +86,18 @@ describe("Explore 探索页", () => {
     );
   });
 
+  it("详情卡支持折叠与展开", async () => {
+    renderAt("/explore?video=1");
+    expect(await screen.findByText(/已连出 2 部相关作品/)).toBeInTheDocument();
+    const card = document.querySelector(".explore-card");
+
+    fireEvent.click(screen.getByRole("button", { name: "折叠详情卡" }));
+    expect(card?.className).toContain("is-collapsed");
+
+    fireEvent.click(screen.getByRole("button", { name: "展开详情卡" }));
+    expect(card?.className).not.toContain("is-collapsed");
+  });
+
   it("没有中心作品时显示搜索引导", () => {
     renderAt("/explore");
 
