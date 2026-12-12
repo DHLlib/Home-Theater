@@ -1,24 +1,48 @@
-# Home Theater
+<p align="center">
+  <img src="docs/assets/logo.svg" width="96" alt="Home Theater logo" />
+</p>
 
-个人视频聚合与探索系统。配置多个 AppleCMS 风格采集站后，后端并发拉取并按「规范化名称 + 年份」聚合去重，前端用卡片与知识图谱两种方式浏览。播放和下载始终由用户**显式选择来源**。
+<h1 align="center">Home Theater</h1>
 
-面向本机或局域网使用，无账号体系，纯 Python + React 部署。
+<p align="center">
+  <strong>个人视频聚合与探索系统</strong><br />
+  多站采集 · 聚合去重 · 知识图谱 · 显式选源
+</p>
+
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" />
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white" />
+  <img alt="React" src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white" />
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white" />
+  <img alt="Docker" src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white" />
+</p>
+
+<p align="center">
+  <a href="#功能">功能</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#常用命令">常用命令</a> ·
+  <a href="#技术栈">技术栈</a> ·
+  <a href="#文档">文档</a>
+</p>
+
+<p align="center">
+  <img src="docs/assets/screenshots/home.png" width="860" alt="首页：分类卡片" />
+</p>
+
+面向本机或局域网使用，无账号体系，纯 Python + React 部署。播放和下载始终由用户**显式选择来源**。
 
 > 截图来自实际运行，片名、来源和评分仅作示例。
 
 ## 界面
 
-### 首页
-
-按「电影、连续剧、综艺、动漫、短剧、体育、其他」展示非空分类，每个分区横向排列最新内容；分类栏吸顶，可搜索与筛选。
-
-![首页](docs/assets/screenshots/home.png)
-
 ### 探索（知识图谱）
 
 搜索一部片作为种子，展开一张星座图：节点是相关作品，连线表示共享关键词、类型或合集。相关度越高，节点离中心越近。
 
-![探索](docs/assets/screenshots/explore.png)
+<p align="center">
+  <img src="docs/assets/screenshots/explore.png" width="860" alt="探索页：星座图与完整详情卡" />
+</p>
 
 - 默认展示 20 部相关作品，点击任意节点可切换中心；
 - 左下角是完整详情卡：海报、导演/演员、类型、简介、**选源播放 / 下载 / 收藏**、来源与选集，可折叠；
@@ -28,13 +52,17 @@
 
 来源分类（采集站原始类名）与系统分类（聚合后的归类结果）并列展示；补全成功后显示 TMDB 类型、关键词、本地标签和简介。
 
-![详情](docs/assets/screenshots/detail.png)
+<p align="center">
+  <img src="docs/assets/screenshots/detail.png" width="720" alt="详情：标签、简介与来源" />
+</p>
 
 ### 分类设置
 
 两级系统分类：大类只做分组，小类挂载远程分类。按站点列出远程类名，手动挂到小类；一个远程分类只能挂一个小类，同一远程类名在不同站点可以挂到不同小类。未挂载的内容进入「未分类」。
 
-![分类设置](docs/assets/screenshots/category-settings.png)
+<p align="center">
+  <img src="docs/assets/screenshots/category-settings.png" width="860" alt="分类设置：左侧系统分类，右侧远程分类" />
+</p>
 
 ## 功能
 
