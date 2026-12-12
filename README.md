@@ -1,117 +1,194 @@
 # Home Theater
 
-个人视频聚合系统。配置多个采集站（资源站），后端并发拉取并按「名称 + 年份」聚合去重，前端以卡片网格展示。播放与下载时由用户**显式选择来源**。支持播放进度记录、收藏、断点续传下载。
+个人视频聚合与探索系统。配置多个 AppleCMS 风格采集站后，后端并发拉取并按「规范化名称 + 年份」聚合去重，前端用卡片与知识图谱两种方式浏览。播放和下载始终由用户**显式选择来源**。
 
-本机或局域网访问，纯 Python 部署。
+面向本机或局域网使用，无账号体系，纯 Python + React 部署。
+
+> 截图来自实际运行，片名、来源和评分仅作示例。
 
 ## 界面
 
-首页：默认不显示「片库 / 各大类最新更新 / 分类数量」页头块、推荐横条或混合视频墙，而是按 **电影、连续剧、综艺、动漫、短剧、体育、其他** 顺序展示非空分类，每类最多 8 部最新聚合视频。宽屏桌面每行 8 列，较窄桌面与移动端每个分区横向滚动、约露出 2.5 张卡片。吸顶文字分类锚点滚动到对应分区，「查看全部」进入现有完整分类列表；搜索与分类筛选行为保持不变。
+### 首页
 
-详情：**来源分类**（采集站的原始类名）与**系统分类**（聚合后的归类结果）并列，一眼看出系统是怎么归的类。
+按「电影、连续剧、综艺、动漫、短剧、体育、其他」展示非空分类，每个分区横向排列最新内容；分类栏吸顶，可搜索与筛选。
 
-![详情](docs/assets/screenshots/detail.jpg)
+![首页](docs/assets/screenshots/home.png)
 
-分类映射工作台：按站点列出远程类名，自动聚类、给建议、批量保存，可一键撤销。
+### 探索（知识图谱）
 
-![分类映射工作台](docs/assets/screenshots/category-workbench.png)
+搜索一部片作为种子，展开一张星座图：节点是相关作品，连线表示共享关键词、类型或合集。相关度越高，节点离中心越近。
 
-## 特性
+![探索](docs/assets/screenshots/explore.png)
 
-**采集与聚合**
+- 默认展示 20 部相关作品，点击任意节点可切换中心；
+- 左下角是完整详情卡：海报、导演/演员、类型、简介、**选源播放 / 下载 / 收藏**、来源与选集，可折叠；
+- 拖动节点整理布局，窗口缩放会重新计算圈层。
 
-- 多源并发采集，按「规范化名称 + 年份」聚合去重；首页与搜索走本地预聚合表
-- 聚合行按 `(norm_title, year)` 唯一，增量刷新走 upsert，并发写入不会让整批失败
-- **聚合原子写入**：全量重建和增量刷新都在单事务内完成视频与来源，进程重启不会留下孤儿行
-- **启动自愈**：空表自动重建；清理恢复标记自动重放；孤儿来源后台补齐
-- **陈旧来源审计**：每 24 小时只读检查一次聚合来源是否仍指向缓存，异常只报告不误删
-- 站点健康探测、自动禁用 / 恢复；增量抓取单次限 30 页，避免和前台抢资源
+### 详情
 
-**分类**
+来源分类（采集站原始类名）与系统分类（聚合后的归类结果）并列展示；补全成功后显示 TMDB 类型、关键词、本地标签和简介。
 
-- 48 个系统分类（7 大类 + 41 小类），支持增删改；改名/删除会级联更新别名与视频分类
-- **分类启用 / 禁用（软隐藏）**：禁用父分类会联动子分类，分类下视频从首页、列表、搜索、推荐和详情隐藏；不删除分类或映射，重新启用立即恢复
-- 全局别名（远程类名 → 系统分类，跨站共享）+ 站点例外 + 视频级多数票
-- **映射工作台**：按站点把类名聚成组（编辑相似度 ≥ 0.75），建议来源优先级为
-  「本站历史映射 > 关键词规则 > 名称相似」；置信度 ≤70% 不预填；批量 upsert 后立即重算，
-  支持撤销与完成态引导
-- 可搜索的分类选择器，支持就地「新建分类」；分类栏支持搜索与最近使用
-- 详情页并列展示来源分类与系统分类；未分类内容可在工作台诊断原因并一键归类
+![详情](docs/assets/screenshots/detail.png)
 
-**播放与下载**
+### 分类设置
 
-- 显式选源播放 / 下载，xgplayer 支持 HLS/MP4/WebM
-- **高清 / 网络稳定双推荐**：按当前视频与来源区分声明、检测和实测清晰度；没有证据不推荐，仍由用户显式选源
-- 打开详情即自动分批分析当前视频，每批最多 2 个来源并逐批更新推荐；关闭详情停止后续批次，不默认下载未选源的视频分片
-- **播放保护**：播放期间爬虫、清理、后台探测与下载自动退让，暂停或离开后恢复
-- 设置页提供「按需画质分析 / 播放保护 / 轻量画质增强」共享开关，详情与播放页即时使用同一配置
-- 可选轻量增强：当前来源低于 1080p 时，用本机 ffmpeg 做 Lanczos 缩放 + 轻度锐化；单任务、单线程，默认关闭，失败回退原始来源
-- 近 30 天本机播放事件用于稳定推荐：起播成功率、首帧耗时与卡顿；不依赖多用户行为数据
-- 12 秒无首帧先提示「线路较慢」继续缓冲，30 秒才判失败；仅探测当前首集，HEAD 受限时用 Range GET 复核
-- **播放加速**（可选）：m3u8 分片经本机后端多连接拉取并缓存，绕过资源站单连接限速；
-  一档 2 / 二档 4 / 三档 8 / 狂暴 16 并发，默认关闭
-- 播放进度记忆、收藏、断点续传下载；m3u8 并发分片下载，ffmpeg 合并失败时降级拼接
+两级系统分类：大类只做分组，小类挂载远程分类。按站点列出远程类名，手动挂到小类；一个远程分类只能挂一个小类，同一远程类名在不同站点可以挂到不同小类。未挂载的内容进入「未分类」。
 
-**体验与运维**
+![分类设置](docs/assets/screenshots/category-settings.png)
 
-- **清除失效资源**：全站扫描（按 id 游标断点续跑），连续两轮都没被资源站返回才删除；
-  删除缓存与恢复标记同事务，重启后自动刷新受影响聚合；后台任务 + 进度条，可随时停止；
-  三档滑动条限速（省流 2 / 标准 6 / 快速 16 请求每秒）避免占满带宽
-- **批量补全 videolist**：后台任务（全站约 8–10 分钟）+ 状态接口轮询进度，
-  任务结束才刷新统计；资源站连续返回 403 时单站熔断跳过，不拖垮整轮补全；
-  后端重启后未完成的任务标记为「已中断」
-- 深色 / 浅色双主题，响应式布局；移动端只读浏览，不提供映射配置
-- 更新自愈：旧 HTML 引用失效 chunk 时自动带 `_r` 重载，不会白屏
-- 事件循环看门狗 + 慢请求日志，排查卡顿先看这两个
+## 功能
 
-## 性能（本地库实测）
+### 采集与聚合
 
-| 场景 | 耗时 |
-|---|---|
-| 首页 / 分类列表 | 40ms 级 |
-| 搜索（3 字以上，pg_trgm） | 20ms 级 |
-| 详情（多源） | 20–40ms |
-| 分类映射工作台（接口） | 414ms 冷 / 7ms 热（按站点缓存 2 分钟） |
-| 进入「设置 → 分类」到内容出现 | 258ms（再次进入） |
-| 清除失效资源 | 全站约 85 万条 / 约 55 分钟；省流档约 46KB/s |
-| 播放加速（分片缓存命中） | 47–105ms；二次播放 1.0s（未启用时 8.8s） |
+- 多站并发采集 `ac=list` / `ac=videolist`，按 `normalize_title + year` 聚合去重；
+- 预聚合表 `aggregated_videos` + `aggregated_sources`，首页、搜索、分类列表优先读本地；
+- 聚合写入原子：全量重建和增量刷新都在单事务内完成视频与来源，进程中断不会留下孤儿行；
+- 启动自愈：空表自动重建、清理恢复标记重放、孤儿来源补齐；
+- 站点健康探测与自动禁用/恢复；增量抓取有页数上限，避免和前台抢资源；
+- 陈旧来源审计为只读任务，异常只报告、不误删。
 
-- 两个反例：45 万行取回 Python 循环卡 4.7 秒；请求路径里 `ssl.create_default_context()`
-  卡 45 秒。统一改为 SQL 下推与进程级共享 SSLContext。
-- 详细规则见本地 `AGENTS.md` 的 §15 性能检查清单（个人文件，不入库）
+### 分类
+
+- 系统分类为两级结构，大类只做分组，只有小类能挂远程分类；
+- 远程分类快照来自各站 `ac=list`，按 `site_id + remote_id` 唯一；
+- 挂载关系按站点独立维护；视频级分类是由来源 votes 得到的稀疏投影，未挂载不投票；
+- 挂载/解绑走后台任务队列，接口立即返回任务 id，前端轮询进度；
+- 历史自动映射、智能匹配和模板服务已退役，当前只做手动挂载。
+
+### TMDB 补全
+
+- 后台静默补全，不影响列表和播放；补全结果存 `video_meta_external`，未命中记 `video_enrichment_misses`；
+- 作品身份用稳定的 `norm_title + 年份`（`work_key`），聚合行 id 变化不会导致重复补全；
+- 初次全量扫描自动启动、可断点续跑；后续聚合新增作品自动入队；
+- 存类型、关键词、合集、中文简介，并对歧义标题做多策略匹配；
+- 未配置 `TMDB_API_KEY` 时自动关闭，核心功能不受影响。
+
+### 相关性计算
+
+探索页的相关性不是简单的标签重合，而是加权余弦：
+
+```
+关键词：idf(词)          （全库词频，泛标签直接丢弃）
+类型：  idf(类型) × 2/3
+本地标签：idf(标签)
+cos = 共享特征点积 / 两个向量模长
+score = min(1, cos + 0.35 × 同合集)
+```
+
+- 相似度低于 0.08 不连边；
+- 连边条件：同合集，或 ≥2 个稀有关键词，或 1 个稀有关键词 + 共享类型/标签，或 1 个稀有本地标签 + 共享类型，或 ≥2 个稀有本地标签；
+- 分数为 0–1，直接决定节点到中心的距离。
+
+### 本地标签扩源
+
+资源站的 `vod_tag` / `vod_class` 清洗后写入 `video_cache.tags`：
+
+- 归一「动作片 → 动作」，丢弃 `HD`、`国语`、`更新至第 N 集`、地区、短剧等噪声；
+- 过滤片名碎片和长尾噪声（出现次数 < 8 的标签不进相关性）；
+- 启动时建 GIN 索引；回填脚本只更新已有缓存行：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe scripts\backfill_tags.py --site-id 28
+```
+
+脚本每处理一页写一次 `.tmp/backfill_tags_<site>.json` 游标，中断后重跑会从游标续跑。
+
+### 播放与下载
+
+- 显式选源播放 / 下载，xgplayer 支持 HLS / MP4 / WebM；
+- 播放保护：播放期间爬虫、清理、后台探测与下载自动退让；
+- 设置页共享「按需画质分析 / 播放保护 / 轻量画质增强」开关；
+- 可选播放加速：m3u8 分片经本机后端多连接拉取并缓存，绕过资源站单连接限速；
+- 播放进度记忆、收藏、断点续传下载；m3u8 并发分片下载，ffmpeg 合并失败时降级拼接。
+
+### 运维
+
+- 后台维护任务统一走 `maintenance_jobs`：全量/增量抓取、videolist 补全、失效资源清理；
+- 任务可取消、可恢复，重启后遗留活动任务标记为 `interrupted`；
+- 统一操作锁避免抓取与清理并发写聚合；
+- 深色/浅色双主题、响应式布局；移动端只读浏览；
+- 事件循环看门狗与慢请求日志用于排查卡顿。
 
 ## 技术栈
 
 | 层级 | 技术 |
-|------|------|
-| 后端 | Python 3.13, FastAPI, SQLAlchemy(async), asyncpg, httpx |
-| 前端 | React 18, Vite, TypeScript, react-router-dom, framer-motion |
+|---|---|
+| 后端 | Python 3.13、FastAPI、SQLAlchemy 2.0 async、asyncpg、httpx |
+| 前端 | React 18、TypeScript、Vite、TanStack Query、react-router-dom、framer-motion |
+| 知识图谱 | d3-force + Canvas 2D |
 | 播放器 | xgplayer v3 + xgplayer-hls.js |
-| 数据库 | PostgreSQL 16+ |
-| 部署 | uvicorn / Docker |
+| 数据库 | PostgreSQL 16+（pg_trgm、数组类型、GIN 索引） |
+| 部署 | uvicorn / Docker Compose |
 
 ## 快速开始
 
 前提：Python 3.11+、Node.js 18+、PostgreSQL 16+。
 
+### 1. 准备数据库
+
+```sql
+CREATE DATABASE home_theater;
+CREATE USER home_theater WITH PASSWORD 'your_password';
+GRANT ALL PRIVILEGES ON DATABASE home_theater TO home_theater;
+```
+
+### 2. 配置环境
+
 ```powershell
-# 1. 配置后端环境
 cd backend
 copy .env.example .env
-# 编辑 .env，设置 DATABASE_URL
+# 编辑 .env，至少设置 DATABASE_URL
+```
 
-# 2. 安装依赖
-cd backend && pip install -e .
-cd frontend && npm install
+关键变量：
 
-# 3. 启动（Windows）
-.\start.cmd        # 生产模式（推荐：绕过 PowerShell 执行策略）
-.\start.cmd -Dev   # 开发模式
-.\stop.cmd         # 停止
+| 变量 | 说明 |
+|---|---|
+| `DATABASE_URL` | PostgreSQL 连接串，格式 `postgresql+asyncpg://user:pass@host:5432/home_theater` |
+| `PORT` | 后端端口，默认 8000 |
+| `DEFAULT_DOWNLOAD_ROOT` | 下载根目录 |
+| `TMDB_API_KEY` | TMDB API Key；留空则关闭补全 |
+| `TMDB_ENRICH_RPS` | 补全请求速率，默认 6 |
+| `TMDB_SCAN_CONCURRENCY` | 补全并发，默认 6 |
+| `MAX_CONCURRENT_DOWNLOADS` | 最大同时下载数 |
 
-# 等价写法（若执行策略允许未签名脚本）
-.\start.ps1
-.\stop.ps1
+### 3. 安装依赖
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\pip install -e .
+
+cd ..\frontend
+npm install
+```
+
+### 4. 启动
+
+```powershell
+# Windows 一键启动（生产模式：构建前端并由后端托管）
+.\start.cmd
+
+# 开发模式：后端 8000 + 前端 5173 热更新
+.\start.cmd -Dev
+
+# 停止
+.\stop.cmd
+```
+
+`start.cmd` 是绕过 PowerShell 执行策略的包装器，参数与 `start.ps1` 一致。
+
+手动启动：
+
+```powershell
+# 后端
+cd backend
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+
+# 另开一个终端：前端开发服务
+cd frontend
+npm run dev
 ```
 
 Docker：
@@ -120,49 +197,74 @@ Docker：
 docker compose up --build -d
 ```
 
-完整 PostgreSQL 安装、数据库初始化与部署细节见 [docs/setup.md](docs/setup.md)。
+打开 `http://localhost:8000`（生产）或 `http://localhost:5173`（开发），在「设置 → 站点」添加采集站。
 
 ## 常用命令
 
 | 命令 | 说明 |
-|------|------|
+|---|---|
 | `python scripts/verify.py` | 提交前质量门：静态检查 + 前端测试 |
-| `python scripts/verify.py --full` | 完整验收：再加后端 PostgreSQL 测试与生产构建 |
+| `python scripts/verify.py --full` | 完整验收：后端 PostgreSQL 测试 + 生产构建 |
 | `python scripts/verify.py --install-hook` | 安装本地 pre-commit 质量门 |
-| `backend/.venv/Scripts/python.exe backend/scripts/audit_aggregated.py` | 聚合表一致性 + 陈旧来源只读审计 |
-| `cd backend && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload` | 后端开发 |
-| `cd frontend && npm run dev` | 前端开发 |
-| `cd frontend && npm run build` | 构建前端 |
-| `cd frontend && npm run typecheck && npm run test` | 前端类型检查与测试 |
-| `cd backend && pytest` | 后端测试 |
+| `backend/.venv/Scripts/python.exe backend/scripts/audit_aggregated.py` | 聚合一致性 + 陈旧来源只读审计 |
+| `cd backend; pytest` | 后端测试 |
+| `cd frontend; npm run typecheck; npm run test` | 前端类型检查与测试 |
+| `cd frontend; npm run build` | 构建前端 |
 | `.\start.cmd` / `.\stop.cmd` | Windows 一键启停 |
-| `docker compose up --build -d` | Docker 部署 |
+
+后端测试使用独立数据库（`DATABASE_URL` 库名加 `_test` 后缀，可用 `TEST_DB_URL` 覆盖），每个用例前清空业务表。
 
 ## 项目结构
 
 ```
-Home Theater/
-├── backend/         # FastAPI + 业务逻辑 + PostgreSQL 初始化脚本
-├── frontend/        # React + Vite SPA
-├── scripts/         # 本地质量门与 pre-commit 钩子安装
-├── docs/            # 部署、踩坑、设计规格；assets/screenshots 为界面截图
-├── start.ps1        # Windows 一键启动（start.cmd 为绕过执行策略的包装器）
-├── stop.ps1         # Windows 一键停止
+Home-Theater/
+├── backend/
+│   ├── app/
+│   │   ├── api/            # 路由：videos、play、downloads、sites、maintenance…
+│   │   ├── services/
+│   │   │   ├── ingest/     # 抓取、落库、聚合写入
+│   │   │   ├── catalog/    # 聚合中间表、分类、推荐
+│   │   │   ├── enrichment/ # TMDB 补全（client / matcher / service）
+│   │   │   ├── discovery/  # 知识图谱相关性
+│   │   │   ├── playback/   # 播放、加速、画质分析、播放保护
+│   │   │   └── operations/ # 维护任务、调度、健康探测
+│   │   ├── models.py       # SQLAlchemy ORM
+│   │   └── main.py         # 应用入口、生命周期、启动自愈
+│   ├── scripts/            # 补全、标签回填、审计等运维脚本
+│   └── test/               # pytest
+├── frontend/
+│   └── src/
+│       ├── pages/          # 首页、搜索、详情、探索、设置、运维…
+│       ├── components/     # 卡片、详情、来源选择、探索图…
+│       └── api/            # HTTP 客户端
+├── docs/                   # 部署、设计、架构、踩坑记录
+├── contracts/              # 验收条件
+├── scripts/verify.py       # 统一质量门
+├── start.ps1 / stop.ps1    # Windows 启停
 └── docker-compose.yml
 ```
 
-## 文档索引
+## 数据流
 
-- [部署与数据库配置](docs/setup.md)
-- [开发与质量规则](CONTRIBUTING.md)
-- [聚合一致性与中断恢复](docs/architecture/aggregation-recovery.md)
-- [缺陷、返工与重复修改复盘](docs/quality-retrospective.md)
-- [踩坑记录](docs/lessons-learned.md)
-- 项目规范（含性能检查清单）：本地 `AGENTS.md`（个人文件，不入库）
+1. 调度器/维护任务按站点拉取分类和视频列表，写入 `video_cache`；
+2. 聚合器按 `(norm_title, year)` 生成 `aggregated_videos` + `aggregated_sources`；
+3. 补全 worker 为新增作品查询 TMDB，写入 `video_meta_external`；
+4. 探索页按关键词/类型/本地标签计算加权余弦，返回种子与相关节点；
+5. 前端读取本地聚合数据渲染首页、搜索与详情；播放/下载走显式选源。
+
+## 已知限制
+
+- 资源站可用性、速度和播放格式不受本项目控制，失效资源需要等待清理任务回收；
+- TMDB 对国产网络电影、地方剧和冷门老片覆盖有限，未命中的作品没有 TMDB 标签，只能依赖本地标签；
+- 相关性仍是词袋 + 本地标签模型，不懂同义词和语义；后续计划引入 embedding / pgvector；
+- 本系统没有登录和权限控制，仅建议在本机或可信局域网运行；
+- 移动端只提供浏览，分类映射等配置在桌面端完成。
+
+## 文档
+
+- [部署与 PostgreSQL 初始化](docs/setup.md)
 - [设计系统](DESIGN.md)
 - [产品定位](PRODUCT.md)
-- [系统注册表](docs/registry/system-context.md)
-
-## 核心规范
-
-采集站参数、播放地址解析、分类体系、显式选源、性能红线等硬规范详见本地 `AGENTS.md`（个人文件，不入库）。
+- [贡献与质量门](CONTRIBUTING.md)
+- [踩坑记录](docs/lessons-learned.md)
+- [架构与恢复流程](docs/architecture/)
