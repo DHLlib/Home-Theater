@@ -84,6 +84,52 @@
   color: var(--text-muted);
 }
 
+.dc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.dc-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.dc-tag.is-genre {
+  color: var(--text-primary);
+  border-color: var(--border-hover);
+}
+
+.dc-tag.is-collection {
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 40%, transparent);
+}
+
+button.dc-tag {
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button.dc-tag:hover {
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+
+.dc-tag.is-explore {
+  margin-left: auto;
+  color: var(--primary);
+}
+
 .dc-intro {
   margin: 2px 0 0;
   font-size: 14px;

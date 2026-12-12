@@ -1,5 +1,5 @@
 import { get } from "./client";
-import type { DiscoveryRelated } from "../types";
+import type { DiscoveryRelated, DiscoverySeed } from "../types";
 
 export const getRelatedVideos = (
   videoId: number,
@@ -11,3 +11,6 @@ export const getRelatedVideos = (
     15000,
     signal
   );
+
+export const getVideoMeta = (videoId: number, signal?: AbortSignal) =>
+  get<DiscoverySeed>(`/api/discovery/meta/${videoId}`, 10000, signal);

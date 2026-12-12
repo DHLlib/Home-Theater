@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getDetail: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
+  getVideoMeta: vi.fn(),
 }));
 
 vi.mock("../../hooks/useVideos", async (importOriginal) => {
@@ -32,6 +33,7 @@ vi.mock("../../api/videos", () => ({
 vi.mock("../../api/settings", () => ({ getDownloadRoot: vi.fn() }));
 vi.mock("../../api/downloads", () => ({ createDownloadBatch: vi.fn() }));
 vi.mock("../../api/play", () => ({ getEpisodes: vi.fn() }));
+vi.mock("../../api/discovery", () => ({ getVideoMeta: mocks.getVideoMeta }));
 
 vi.mock("../../hooks/usePlaybackFeatures", () => ({
   usePlaybackFeatures: () => ({ data: { media_analysis: true } }),
@@ -110,6 +112,8 @@ describe("DetailContent 详情空态与失败态", () => {
     mocks.useDetailQuery.mockReset();
     mocks.refetch.mockReset();
     mocks.getDetail.mockReset();
+    mocks.getVideoMeta.mockReset();
+    mocks.getVideoMeta.mockResolvedValue(null);
   });
 
   it("请求失败时显示失败文案与重试，并触发 refetch", async () => {
@@ -200,6 +204,43 @@ describe("DetailContent 详情空态与失败态", () => {
     expect(screen.getByText(/牛牛资源/)).toBeInTheDocument();
     expect(screen.getByText(/资源站返回空详情/)).toBeInTheDocument();
     expect(screen.getByText(/🎬猫眼资源/)).toBeInTheDocument();
+  });
+  it("展示 TMDB 类型、关键词与合集标签", async () => {
+    mocks.useDetailQuery.mockReturnValue(
+      queryState({ data: { title: item.title, year: null, sources: [] } })
+    );
+    mocks.getVideoMeta.mockResolvedValue({
+      id: 40242,
+      title: item.title,
+      year: null,
+      poster_url: null,
+      source_count: 1,
+      matched: true,
+      media_type: "movie",
+      genres: ["动作", "冒险"],
+      keywords: [
+        "spy",
+        "cold war",
+        "james bond",
+        "british secret service",
+        "kgb",
+        "soviet union",
+        "octopus",
+        "tentacle",
+        "circus",
+      ],
+      collection: "007",
+    });
+
+    renderDetail();
+
+    expect(await screen.findByText("动作")).toBeInTheDocument();
+    expect(screen.getByText("spy")).toBeInTheDocument();
+    expect(screen.getByText("合集《007》")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "+1" })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "+1" }));
+    expect(screen.getByText("circus")).toBeInTheDocument();
   });
 });
 

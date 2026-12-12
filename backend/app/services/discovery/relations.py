@@ -216,9 +216,30 @@ def _seed_payload(video: AggregatedVideoV3, meta: VideoMetaExternal | None) -> d
         "genres": [normalize_genre(name) for name in (meta.genres or [])]
         if meta
         else [],
-        "keywords": list(meta.keywords or [])[:12] if meta else [],
+        "keywords": [
+            word
+            for word in (meta.keywords or [])
+            if word not in NOISE_KEYWORDS
+        ][:12]
+        if meta
+        else [],
         "collection": meta.collection_name if meta else None,
     }
+
+
+async def meta_for_video(db, video_id: int) -> dict:
+    """单部作品的 TMDB 标签（详情卡片展示用），未匹配时 matched=False。"""
+    video = await db.get(AggregatedVideoV3, video_id)
+    if video is None:
+        raise LookupError(video_id)
+    key = work_key(video.norm_title, video.year)
+    meta = await db.scalar(
+        select(VideoMetaExternal).where(
+            VideoMetaExternal.provider == PROVIDER,
+            VideoMetaExternal.work_key == key,
+        )
+    )
+    return _seed_payload(video, meta)
 
 
 def _score(

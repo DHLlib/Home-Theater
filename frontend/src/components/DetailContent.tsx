@@ -1,9 +1,11 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { motion } from "framer-motion";
 import { useNavigate } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import { getDownloadRoot } from "../api/settings";
 import { createDownloadBatch } from "../api/downloads";
 import { getEpisodes } from "../api/play";
+import { getVideoMeta } from "../api/discovery";
 import { useDetailQuery } from "../hooks/useVideos";
 import { useFavorites } from "../hooks/useFavorites";
 import {
@@ -178,6 +180,12 @@ export default function DetailContent({
   const systemCategory = detailResp?.system_category ?? null;
   const { data: playSourceResponse } = usePlaySources(item.title, item.year);
   const { data: playbackFeatures } = usePlaybackFeatures();
+  const { data: externalMeta } = useQuery({
+    queryKey: ["video-meta", item.id],
+    queryFn: () => getVideoMeta(item.id as number),
+    enabled: item.id != null,
+    staleTime: 10 * 60 * 1000,
+  });
   const analysisAllowed = playbackFeatures?.media_analysis ?? true;
   const playSources = useMemo(
     () => playSourceResponse?.sources ?? [],
@@ -210,6 +218,7 @@ export default function DetailContent({
     Set<number>
   >(new Set());
   const [downloading, setDownloading] = useState(false);
+  const [tagsExpanded, setTagsExpanded] = useState(false);
   const { isFavorite, toggleFavorite } = useFavorites();
   const isFavorited = isFavorite(item.title, item.year);
 
@@ -542,6 +551,51 @@ export default function DetailContent({
               {detail[0]?.actors && <span>演员 {detail[0].actors}</span>}
             </div>
           )}
+          {externalMeta?.matched &&
+            (externalMeta.genres.length > 0 ||
+              externalMeta.keywords.length > 0 ||
+              externalMeta.collection) && (
+              <div className="dc-tags" aria-label="影片标签">
+                {externalMeta.genres.map((genre) => (
+                  <span key={`genre-${genre}`} className="dc-tag is-genre">
+                    {genre}
+                  </span>
+                ))}
+                {externalMeta.collection && (
+                  <span className="dc-tag is-collection">
+                    合集《{externalMeta.collection}》
+                  </span>
+                )}
+                {(tagsExpanded
+                  ? externalMeta.keywords
+                  : externalMeta.keywords.slice(0, 8)
+                ).map((keyword) => (
+                  <span key={`keyword-${keyword}`} className="dc-tag">
+                    {keyword}
+                  </span>
+                ))}
+                {externalMeta.keywords.length > 8 && (
+                  <button
+                    type="button"
+                    className="dc-tag is-toggle"
+                    onClick={() => setTagsExpanded((value) => !value)}
+                  >
+                    {tagsExpanded
+                      ? "收起"
+                      : `+${externalMeta.keywords.length - 8}`}
+                  </button>
+                )}
+                {item.id != null && (
+                  <button
+                    type="button"
+                    className="dc-tag is-explore"
+                    onClick={() => navigate(`/explore?video=${item.id}`)}
+                  >
+                    关系图 →
+                  </button>
+                )}
+              </div>
+            )}
           {detail[0]?.intro && (
             <p className="dc-intro">{cleanIntro(detail[0].intro)}</p>
           )}

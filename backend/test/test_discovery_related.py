@@ -108,6 +108,35 @@ async def test_unmatched_seed_returns_empty_graph(db_session) -> None:
 
 
 @pytest.mark.asyncio
+async def test_meta_for_video_exposes_tags(db_session) -> None:
+    from app.services.discovery.relations import meta_for_video
+
+    seed = _video("沙丘2", 2024)
+    db_session.add(seed)
+    await db_session.flush()
+    db_session.add(
+        _meta(
+            seed,
+            keywords=["desert", "space"],
+            genres=["科幻", "冒险"],
+            collection_id=10,
+            collection_name="沙丘",
+        )
+    )
+    await db_session.commit()
+
+    data = await meta_for_video(db_session, seed.id)
+
+    assert data["matched"] is True
+    assert data["genres"] == ["科幻", "冒险"]
+    assert data["keywords"] == ["desert", "space"]
+    assert data["collection"] == "沙丘"
+
+    with pytest.raises(LookupError):
+        await meta_for_video(db_session, 999999)
+
+
+@pytest.mark.asyncio
 async def test_unknown_video_raises(db_session) -> None:
     with pytest.raises(LookupError):
         await related_for_video(db_session, 999999, limit=10)
