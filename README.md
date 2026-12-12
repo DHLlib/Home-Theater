@@ -5,8 +5,18 @@
 <h1 align="center">Home Theater</h1>
 
 <p align="center">
+  <a href="README.md">简体中文</a> · <a href="README.en.md">English</a>
+</p>
+
+<p align="center">
   <strong>个人视频聚合与探索系统</strong><br />
   多站采集 · 聚合去重 · 知识图谱 · 显式选源
+</p>
+
+<p align="center">
+  <img alt="version" src="https://img.shields.io/badge/version-0.1.0-4ADE80" />
+  <img alt="last commit" src="https://img.shields.io/github/last-commit/DHLlib/Home-Theater?branch=master" />
+  <img alt="license" src="https://img.shields.io/github/license/DHLlib/Home-Theater" />
 </p>
 
 <p align="center">
@@ -287,6 +297,10 @@ Home-Theater/
 - 相关性仍是词袋 + 本地标签模型，不懂同义词和语义；后续计划引入 embedding / pgvector；
 - 本系统没有登录和权限控制，仅建议在本机或可信局域网运行；
 - 移动端只提供浏览，分类映射等配置在桌面端完成。
+
+## 许可证
+
+本项目采用 [MIT License](LICENSE)，Copyright © 2026 DHLlib。
 
 ## 文档
 
