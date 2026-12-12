@@ -56,7 +56,7 @@ export default function Explore() {
     const controller = new AbortController();
     setLoading(true);
     setError(null);
-    getRelatedVideos(seedId, 12, controller.signal)
+    getRelatedVideos(seedId, 20, controller.signal)
       .then((data) => setRelated(data))
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;

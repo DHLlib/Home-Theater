@@ -81,7 +81,7 @@ describe("Explore 探索页", () => {
     ).toBeInTheDocument();
     expect(getRelatedVideos).toHaveBeenCalledWith(
       1,
-      12,
+      20,
       expect.any(AbortSignal)
     );
   });
@@ -119,7 +119,7 @@ describe("Explore 探索页", () => {
     await waitFor(() => {
       expect(getRelatedVideos).toHaveBeenCalledWith(
         7,
-        12,
+        20,
         expect.any(AbortSignal)
       );
     });
