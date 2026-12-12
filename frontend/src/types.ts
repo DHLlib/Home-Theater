@@ -698,6 +698,9 @@ export interface DiscoverySeed {
   genres: string[];
   keywords: string[];
   local_tags?: string[];
+  director?: string | null;
+  actors?: string | null;
+  area?: string | null;
   intro?: string | null;
   collection: string | null;
 }

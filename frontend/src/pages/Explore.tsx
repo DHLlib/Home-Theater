@@ -222,25 +222,49 @@ export default function Explore() {
                 <ChevronDownIcon />
               </button>
               <p className="explore-card-kicker">当前中心</p>
-              <h2>
-                {seed.title}
-                {seed.year ? <span>{seed.year}</span> : null}
-              </h2>
-              <p className="explore-card-meta">
-                {formatNumber(seed.source_count)} 个来源
-                {seed.media_type === "movie"
-                  ? " · 电影"
-                  : seed.media_type === "tv"
-                    ? " · 剧集"
-                    : ""}
-                {seed.collection ? ` · 合集《${seed.collection}》` : ""}
-              </p>
+              <div className="explore-card-head">
+                <div className="explore-card-poster">
+                  <PosterImage
+                    title={seed.title}
+                    year={seed.year}
+                    posterUrl={seed.poster_url}
+                    alt={seed.title}
+                    loading="lazy"
+                    style={{ width: "100%" }}
+                    placeholder={<div className="explore-card-poster-empty" />}
+                  />
+                </div>
+                <div className="explore-card-heading">
+                  <h2>
+                    {seed.title}
+                    {seed.year ? <span>{seed.year}</span> : null}
+                  </h2>
+                  <p className="explore-card-meta">
+                    {formatNumber(seed.source_count)} 个来源
+                    {seed.media_type === "movie"
+                      ? " · 电影"
+                      : seed.media_type === "tv"
+                        ? " · 剧集"
+                        : ""}
+                    {seed.collection ? ` · 合集《${seed.collection}》` : ""}
+                  </p>
+                </div>
+              </div>
+              {(seed.director || seed.actors) && (
+                <p className="explore-card-credits">
+                  {seed.director ? <span>导演 {seed.director}</span> : null}
+                  {seed.actors ? <span>演员 {seed.actors}</span> : null}
+                </p>
+              )}
               {seed.genres.length > 0 && (
                 <p className="explore-card-tags">
                   {seed.genres.map((genre) => (
                     <span key={genre}>{genre}</span>
                   ))}
                 </p>
+              )}
+              {seed.intro && (
+                <p className="explore-card-intro">{seed.intro}</p>
               )}
               {!seed.matched ? (
                 <p className="explore-card-note">

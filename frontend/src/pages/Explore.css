@@ -264,7 +264,9 @@
 }
 
 .explore-card.is-collapsed .explore-card-meta,
+.explore-card.is-collapsed .explore-card-credits,
 .explore-card.is-collapsed .explore-card-tags,
+.explore-card.is-collapsed .explore-card-intro,
 .explore-card.is-collapsed .explore-card-note {
   display: none;
 }
@@ -272,6 +274,56 @@
 .explore-card.is-collapsed {
   padding-top: 12px;
   padding-bottom: 12px;
+}
+
+.explore-card-head {
+  display: flex;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.explore-card-poster {
+  flex: 0 0 64px;
+  width: 64px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+
+.explore-card-poster-empty {
+  width: 100%;
+  aspect-ratio: 2 / 3;
+}
+
+.explore-card-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.explore-card-heading h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.explore-card-credits {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.explore-card-intro {
+  display: -webkit-box;
+  margin: 8px 0 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
 }
 
 .explore-card-kicker {

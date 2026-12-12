@@ -273,11 +273,58 @@ def _aggregated_work_key():
     )
 
 
+async def _local_facts_by_video(db, video_ids: list[int]) -> dict[int, dict[str, str]]:
+    """聚合来源里的导演/演员/地区，供探索页卡片复用详情信息。"""
+    if not video_ids:
+        return {}
+    rows = (
+        await db.execute(
+            text(
+                "SELECT s.aggregated_video_id, s.type_name, "
+                "       c.director, c.actors, c.area "
+                "FROM aggregated_sources s "
+                "JOIN video_cache c "
+                "  ON c.site_id = s.site_id AND c.original_id = s.original_id "
+                "WHERE s.aggregated_video_id = ANY(:ids)"
+            ),
+            {"ids": video_ids},
+        )
+    ).all()
+    directors: dict[int, Counter[str]] = {}
+    actors: dict[int, Counter[str]] = {}
+    areas: dict[int, Counter[str]] = {}
+    for video_id, type_name, director, actor_text, area in rows:
+        if type_name and any(keyword in type_name for keyword in TMDB_SKIP_TYPE_KEYWORDS):
+            continue
+        if director:
+            directors.setdefault(video_id, Counter())[director.strip()] += 1
+        if actor_text:
+            actors.setdefault(video_id, Counter())[actor_text.strip()] += 1
+        if area:
+            areas.setdefault(video_id, Counter())[area.strip()] += 1
+    facts: dict[int, dict[str, str]] = {}
+    for video_id in video_ids:
+        facts[video_id] = {
+            "director": directors[video_id].most_common(1)[0][0]
+            if video_id in directors
+            else "",
+            "actors": actors[video_id].most_common(1)[0][0]
+            if video_id in actors
+            else "",
+            "area": areas[video_id].most_common(1)[0][0]
+            if video_id in areas
+            else "",
+        }
+    return facts
+
+
 def _seed_payload(
     video: AggregatedVideoV3,
     meta: VideoMetaExternal | None,
     local_tags: list[str] | None = None,
+    facts: dict[str, str] | None = None,
 ) -> dict:
+    facts = facts or {}
     return {
         "id": video.id,
         "title": video.title,
@@ -297,6 +344,9 @@ def _seed_payload(
         if meta
         else [],
         "local_tags": local_tags or [],
+        "director": facts.get("director") or None,
+        "actors": facts.get("actors") or None,
+        "area": facts.get("area") or None,
         "intro": (meta.intro or None) if meta else None,
         "collection": meta.collection_name if meta else None,
     }
@@ -315,7 +365,8 @@ async def meta_for_video(db, video_id: int) -> dict:
         )
     )
     tags = await _local_tags_by_video(db, [video_id])
-    return _seed_payload(video, meta, tags.get(video_id, []))
+    facts = await _local_facts_by_video(db, [video_id])
+    return _seed_payload(video, meta, tags.get(video_id, []), facts.get(video_id))
 
 
 def _score(
@@ -437,7 +488,8 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             VideoMetaExternal.work_key == key,
         )
     )
-    seed = _seed_payload(video, meta)
+    facts = (await _local_facts_by_video(db, [video.id])).get(video.id, {})
+    seed = _seed_payload(video, meta, facts=facts)
     if meta is None:
         return {"seed": seed, "nodes": []}
 
