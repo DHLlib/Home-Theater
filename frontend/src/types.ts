@@ -717,6 +717,7 @@ export interface DiscoveryNode {
   shared_keywords: string[];
   shared_genres: string[];
   shared_tags?: string[];
+  shared_people?: string[];
   same_collection: boolean;
   genres: string[];
 }

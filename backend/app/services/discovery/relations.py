@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 from collections import Counter
 
@@ -34,7 +35,27 @@ LOCAL_TAG_FACTOR = 0.8
 LOCAL_TAG_LIMIT = 8
 LOCAL_TAG_MIN_DF = 8
 LOCAL_TAG_DF_RATIO = 0.05
+ACTOR_FACTOR = 0.45
+DIRECTOR_FACTOR = 0.7
+PEOPLE_IDF_CAP = 4.0
+DIRECTOR_BONUS = 0.15
 STATS_TTL_SECONDS = 900
+
+PEOPLE_PLACEHOLDERS = {
+    "暂无",
+    "内详",
+    "未知",
+    "不详",
+    "无",
+    "主演",
+    "演员",
+    "导演",
+    "等",
+    "其他",
+    "其它",
+    "群星",
+    "多人",
+}
 
 # 解说、预告、花絮这类不是独立作品，作为「相关」没有意义
 NON_WORK_MARKERS = ("解说", "预告片", "花絮", "幕后", "特辑", "片段")
@@ -100,6 +121,7 @@ GENRE_ALIASES = {
 _keyword_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
 _genre_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
 _local_tag_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
+_people_stats_cache: dict[str, tuple[float, dict[str, int], dict[str, int], int, int]] = {}
 
 
 def normalize_genre(name: str) -> str:
@@ -119,6 +141,7 @@ def _feature_vector(
     genre_total: int,
     noise_ceiling: int,
     local_tag_weights: dict[str, float] | None = None,
+    people_weights: dict[str, float] | None = None,
 ) -> dict[str, float]:
     """把作品表示成稀疏加权向量：关键词用 IDF，类型乘以固定比例，本地标签固定权重。
 
@@ -136,6 +159,8 @@ def _feature_vector(
         vector[f"g:{name}"] = _idf(genre_df.get(name, 0), genre_total) * GENRE_FACTOR
     for tag, weight in (local_tag_weights or {}).items():
         vector[f"t:{tag}"] = weight
+    for key, weight in (people_weights or {}).items():
+        vector[key] = weight
     return vector
 
 
@@ -278,6 +303,143 @@ def _aggregated_work_key():
     )
 
 
+def _clean_people(raw: str | None, limit: int) -> list[str]:
+    """资源站的演员/导演串清洗：只保留有中文的名字，过滤占位符和职位词。"""
+    if not raw:
+        return []
+    names: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[,，、/|;；]", raw):
+        name = re.sub(r"\s+", "", part)
+        if not name or name in PEOPLE_PLACEHOLDERS:
+            continue
+        if len(name) < 2 or len(name) > 20:
+            continue
+        if not re.search(r"[\u4e00-\u9fff]", name):
+            continue
+        if any(marker in name for marker in ("饰", "配音", "主演", "演员")):
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+        if len(names) >= limit:
+            break
+    return names
+
+
+async def _people_stats(
+    db,
+) -> tuple[dict[str, int], dict[str, int], int, int]:
+    cached = _people_stats_cache.get(PROVIDER)
+    if cached and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+        return cached[1], cached[2], cached[3], cached[4]
+    rows = (
+        await db.execute(
+            text(
+                "SELECT kind, btrim(name) AS name, count(*) FROM ("
+                "  SELECT 'a' AS kind, "
+                "    regexp_split_to_table(actors, '[,，、/|;；]') AS name "
+                "  FROM video_cache WHERE actors IS NOT NULL AND actors <> '' "
+                "  UNION ALL "
+                "  SELECT 'd', regexp_split_to_table(director, '[,，、/|;；]') "
+                "  FROM video_cache WHERE director IS NOT NULL AND director <> ''"
+                ") t WHERE btrim(name) <> '' GROUP BY kind, name"
+            )
+        )
+    ).all()
+    actor_df: dict[str, int] = {}
+    director_df: dict[str, int] = {}
+    for kind, name, count in rows:
+        target = actor_df if kind == "a" else director_df
+        target[name] = count
+    actor_total = (
+        await db.scalar(
+            select(func.count())
+            .select_from(VideoCache)
+            .where(VideoCache.actors.isnot(None), VideoCache.actors != "")
+        )
+        or 1
+    )
+    director_total = (
+        await db.scalar(
+            select(func.count())
+            .select_from(VideoCache)
+            .where(VideoCache.director.isnot(None), VideoCache.director != "")
+        )
+        or 1
+    )
+    _people_stats_cache[PROVIDER] = (
+        time.monotonic(),
+        actor_df,
+        director_df,
+        actor_total,
+        director_total,
+    )
+    return actor_df, director_df, actor_total, director_total
+
+
+def _people_weights(
+    people: dict[str, list[str]],
+    actor_df: dict[str, int],
+    director_df: dict[str, int],
+    actor_total: int,
+    director_total: int,
+) -> dict[str, float]:
+    weights: dict[str, float] = {}
+    for name in people.get("directors", []):
+        idf = min(
+            PEOPLE_IDF_CAP,
+            _idf(director_df.get(name, 0), director_total),
+        )
+        weights[f"d:{name}"] = idf * DIRECTOR_FACTOR
+    for name in people.get("actors", []):
+        idf = min(PEOPLE_IDF_CAP, _idf(actor_df.get(name, 0), actor_total))
+        weights[f"a:{name}"] = idf * ACTOR_FACTOR
+    return weights
+
+
+async def _local_people_by_video(
+    db, video_ids: list[int]
+) -> dict[int, dict[str, list[str]]]:
+    """按作品汇总来源里的导演/演员（跨来源计票，过滤占位符）。"""
+    if not video_ids:
+        return {}
+    rows = (
+        await db.execute(
+            text(
+                "SELECT s.aggregated_video_id, s.type_name, c.actors, c.director "
+                "FROM aggregated_sources s "
+                "JOIN video_cache c "
+                "  ON c.site_id = s.site_id AND c.original_id = s.original_id "
+                "WHERE s.aggregated_video_id = ANY(:ids)"
+            ),
+            {"ids": video_ids},
+        )
+    ).all()
+    actor_counts: dict[int, Counter[str]] = {}
+    director_counts: dict[int, Counter[str]] = {}
+    for video_id, type_name, actors, director in rows:
+        if type_name and any(keyword in type_name for keyword in TMDB_SKIP_TYPE_KEYWORDS):
+            continue
+        for name in _clean_people(actors, 20):
+            actor_counts.setdefault(video_id, Counter())[name] += 1
+        for name in _clean_people(director, 5):
+            director_counts.setdefault(video_id, Counter())[name] += 1
+    result: dict[int, dict[str, list[str]]] = {}
+    for video_id in video_ids:
+        result[video_id] = {
+            "actors": [
+                name for name, _ in actor_counts.get(video_id, Counter()).most_common(12)
+            ],
+            "directors": [
+                name
+                for name, _ in director_counts.get(video_id, Counter()).most_common(3)
+            ],
+        }
+    return result
+
+
 async def _local_facts_by_video(db, video_ids: list[int]) -> dict[int, dict[str, str]]:
     """聚合来源里的导演/演员/地区，供探索页卡片复用详情信息。"""
     if not video_ids:
@@ -410,12 +572,14 @@ def _score(
     similarity: float,
     shared_tags: list[str],
     specific_tag_count: int,
+    shared_directors: list[str],
+    shared_actors: list[str],
     keyword_df: dict[str, int],
     keyword_total: int,
     genre_df: dict[str, int],
     genre_total: int,
-) -> tuple[float, list[str], list[str], list[str], bool] | None:
-    """返回 (相似度, 展示关键词, 展示类型, 展示标签, 同合集)；太弱的边返回 None。"""
+) -> tuple[float, list[str], list[str], list[str], list[str], bool] | None:
+    """返回 (相似度, 展示关键词, 展示类型, 展示标签, 展示人物, 同合集)。"""
     candidate_keywords = set(meta.keywords or [])
     shared_keywords = sorted(keywords.intersection(candidate_keywords))
     candidate_genres = {normalize_genre(name) for name in (meta.genres or [])}
@@ -440,6 +604,9 @@ def _score(
 
     qualified = (
         same_collection
+        or bool(shared_directors)
+        or len(shared_actors) >= 2
+        or (bool(shared_actors) and (bool(shared_genres) or bool(shared_tags)))
         or len(specific_keywords) >= 2
         or (
             bool(specific_keywords)
@@ -451,15 +618,24 @@ def _score(
     if not qualified or similarity < MIN_SIMILARITY:
         return None
 
-    score = min(1.0, similarity + (COLLECTION_BONUS if same_collection else 0.0))
+    score = min(
+        1.0,
+        similarity
+        + (COLLECTION_BONUS if same_collection else 0.0)
+        + (DIRECTOR_BONUS if shared_directors else 0.0),
+    )
     display_keywords = sorted(
         signal_keywords, key=lambda word: keyword_df.get(word, 0)
     )[:4]
+    shared_people = [
+        f"导演 {name}" for name in shared_directors[:2]
+    ] + [f"演员 {name}" for name in shared_actors[:2]]
     return (
         score,
         display_keywords,
         shared_genres[:3],
         shared_tags[:4],
+        shared_people,
         same_collection,
     )
 
@@ -486,6 +662,54 @@ async def _recall_by_tags(
                 "LIMIT :limit"
             ),
             {"tags": tags, "seed_id": seed_id, "limit": limit},
+        )
+    ).all()
+    keys = [work_key(norm, year) for norm, year in rows]
+    if not keys:
+        return []
+    conditions = [
+        VideoMetaExternal.provider == PROVIDER,
+        VideoMetaExternal.work_key.in_(keys),
+    ]
+    if media_type in ("movie", "tv"):
+        conditions.append(VideoMetaExternal.media_type == media_type)
+    return (
+        await db.execute(
+            select(VideoMetaExternal)
+            .where(*conditions)
+            .order_by(VideoMetaExternal.popularity.desc().nullslast())
+            .limit(limit)
+        )
+    ).scalars().all()
+
+
+async def _recall_by_people(
+    db,
+    seed_id: int,
+    directors: list[str],
+    actors: list[str],
+    media_type: str | None,
+    limit: int,
+) -> list[VideoMetaExternal]:
+    """用导演/演员召回候选（trigram 索引），让「同影人」能真正连边。"""
+    names = directors[:1] + actors[:2]
+    if not names:
+        return []
+    patterns = [f"%{name}%" for name in names]
+    rows = (
+        await db.execute(
+            text(
+                "SELECT DISTINCT v.norm_title, v.year "
+                "FROM aggregated_videos v "
+                "JOIN aggregated_sources s ON s.aggregated_video_id = v.id "
+                "JOIN video_cache c "
+                "  ON c.site_id = s.site_id AND c.original_id = s.original_id "
+                "WHERE s.aggregated_video_id <> :seed_id "
+                "  AND (c.director ILIKE ANY(:patterns) "
+                "       OR c.actors ILIKE ANY(:patterns)) "
+                "LIMIT :limit"
+            ),
+            {"patterns": patterns, "seed_id": seed_id, "limit": limit},
         )
     ).all()
     keys = [work_key(norm, year) for norm, year in rows]
@@ -543,6 +767,13 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         tag: _idf(local_tag_df.get(tag, 0), local_tag_total) * LOCAL_TAG_FACTOR
         for tag in seed_tags
     }
+    actor_df, director_df, actor_total, director_total = await _people_stats(db)
+    seed_people = (await _local_people_by_video(db, [video.id])).get(
+        video.id, {"actors": [], "directors": []}
+    )
+    seed_people_weights = _people_weights(
+        seed_people, actor_df, director_df, actor_total, director_total
+    )
 
     # 候选只用足够稀有的关键词去召回：泛标签召回的是全库热度榜，没有意义
     recall_ceiling = max(200, int(keyword_total * 0.08))
@@ -554,6 +785,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         genre_total=genre_total,
         noise_ceiling=recall_ceiling,
         local_tag_weights=seed_tag_weights,
+        people_weights=seed_people_weights,
     )
     if not seed_vector and collection_id is None:
         return {"seed": seed, "nodes": []}
@@ -599,9 +831,19 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         tag_candidates = await _recall_by_tags(
             db, video.id, seed_specific_tags, meta.media_type, CANDIDATE_LIMIT
         )
+    people_candidates: list[VideoMetaExternal] = []
+    if seed_people["actors"] or seed_people["directors"]:
+        people_candidates = await _recall_by_people(
+            db,
+            video.id,
+            seed_people["directors"],
+            seed_people["actors"],
+            meta.media_type,
+            CANDIDATE_LIMIT,
+        )
     merged: dict[str, VideoMetaExternal] = {
         candidate.work_key: candidate
-        for candidate in keyword_candidates + tag_candidates
+        for candidate in keyword_candidates + tag_candidates + people_candidates
     }
     candidates = list(merged.values())
     if not candidates:
@@ -625,6 +867,11 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         if seed_tags
         else {}
     )
+    people_by_video = (
+        await _local_people_by_video(db, [row.id for row in candidate_rows])
+        if (seed_people["actors"] or seed_people["directors"])
+        else {}
+    )
 
     tag_specific_ceiling = max(20, int(local_tag_total * LOCAL_TAG_DF_RATIO))
     scored: list[
@@ -632,6 +879,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             float,
             float,
             VideoMetaExternal,
+            list[str],
             list[str],
             list[str],
             list[str],
@@ -649,6 +897,12 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             tag: _idf(local_tag_df.get(tag, 0), local_tag_total) * LOCAL_TAG_FACTOR
             for tag in candidate_tags
         }
+        candidate_people = people_by_video.get(
+            row.id, {"actors": [], "directors": []}
+        )
+        candidate_people_weights = _people_weights(
+            candidate_people, actor_df, director_df, actor_total, director_total
+        )
         candidate_vector = _feature_vector(
             candidate,
             keyword_df=keyword_df,
@@ -657,6 +911,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             genre_total=genre_total,
             noise_ceiling=recall_ceiling,
             local_tag_weights=candidate_tag_weights,
+            people_weights=candidate_people_weights,
         )
         similarity = _cosine(seed_vector, candidate_vector)
         shared_tags = sorted(set(seed_tags).intersection(candidate_tags))
@@ -664,6 +919,14 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             1
             for tag in shared_tags
             if local_tag_df.get(tag, 0) <= tag_specific_ceiling
+        )
+        shared_directors = sorted(
+            set(seed_people["directors"]).intersection(
+                candidate_people["directors"]
+            )
+        )
+        shared_actors = sorted(
+            set(seed_people["actors"]).intersection(candidate_people["actors"])
         )
         result = _score(
             candidate,
@@ -673,6 +936,8 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             similarity=similarity,
             shared_tags=shared_tags,
             specific_tag_count=specific_tag_count,
+            shared_directors=shared_directors,
+            shared_actors=shared_actors,
             keyword_df=keyword_df,
             keyword_total=keyword_total,
             genre_df=genre_df,
@@ -680,7 +945,14 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         )
         if result is None:
             continue
-        score, shared_keywords, shared_genres, shared_tags, same_collection = result
+        (
+            score,
+            shared_keywords,
+            shared_genres,
+            shared_tags,
+            shared_people,
+            same_collection,
+        ) = result
         scored.append(
             (
                 score,
@@ -689,6 +961,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
                 shared_keywords,
                 shared_genres,
                 shared_tags,
+                shared_people,
                 same_collection,
             )
         )
@@ -701,6 +974,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
             float,
             float,
             VideoMetaExternal,
+            list[str],
             list[str],
             list[str],
             list[str],
@@ -727,6 +1001,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         shared_keywords,
         shared_genres,
         shared_tags,
+        shared_people,
         same_collection,
     ) in picked:
         row = rows_by_key.get(candidate.work_key)
@@ -744,6 +1019,7 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
                 "shared_keywords": shared_keywords,
                 "shared_genres": shared_genres,
                 "shared_tags": shared_tags,
+                "shared_people": shared_people,
                 "same_collection": same_collection,
                 "genres": [
                     normalize_genre(name) for name in (candidate.genres or [])[:4]
@@ -761,6 +1037,7 @@ async def warm_stats() -> None:
             await _keyword_stats(db)
             await _genre_stats(db)
             await _local_tag_stats(db)
+            await _people_stats(db)
         logger.info("相关性词频统计已预热")
     except Exception:
         logger.warning("相关性词频统计预热失败", exc_info=True)

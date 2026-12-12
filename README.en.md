@@ -114,8 +114,8 @@ score = min(1, cos + 0.35 × same_collection)
 ```
 
 - edges need a similarity of at least 0.08;
-- an edge also needs one of: same collection, ≥2 rare keywords, 1 rare keyword + a shared genre/tag, 1 rare local tag + a shared genre, or ≥2 rare local tags;
-- scores are 0–1 and directly control each node's distance from the center.
+- an edge also needs one of: same collection, same director, ≥2 shared actors, 1 shared actor + a shared genre/tag, ≥2 rare keywords, 1 rare keyword + a shared genre/tag, 1 rare local tag + a shared genre, or ≥2 rare local tags;
+- a shared director adds 0.15; scores are 0–1 and directly control each node's distance from the center.
 
 ### Local tag expansion
 

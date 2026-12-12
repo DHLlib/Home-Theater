@@ -238,6 +238,7 @@ export default function ConstellationGraph({
             ...node.shared_keywords,
             ...node.shared_genres,
             ...(node.shared_tags ?? []),
+            ...(node.shared_people ?? []),
           ],
           radius: 22 + 8 * (node.score / maxScore),
           targetRadius,

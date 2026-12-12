@@ -204,6 +204,64 @@ async def test_local_tags_recall_when_keywords_missing(db_session, monkeypatch) 
 
 
 @pytest.mark.asyncio
+async def test_shared_director_creates_edge(db_session, monkeypatch) -> None:
+    import app.services.discovery.relations as rel
+
+    rel._people_stats_cache.clear()
+
+    site = Site(name="people-site", base_url="http://people.test")
+    seed = _video("Seed Person", 2024, sources=2)
+    candidate = _video("Candidate Person", 2023, sources=2)
+    db_session.add_all([site, seed, candidate])
+    await db_session.flush()
+
+    db_session.add_all(
+        [
+            VideoCache(
+                site_id=site.id,
+                original_id="p1",
+                title="Seed Person",
+                actors="张三,李四",
+                director="王五",
+            ),
+            VideoCache(
+                site_id=site.id,
+                original_id="p2",
+                title="Candidate Person",
+                actors="张三,李四",
+                director="王五",
+            ),
+        ]
+    )
+    await db_session.flush()
+    db_session.add_all(
+        [
+            AggregatedSource(
+                aggregated_video_id=seed.id,
+                site_id=site.id,
+                original_id="p1",
+                type_name="电影",
+            ),
+            AggregatedSource(
+                aggregated_video_id=candidate.id,
+                site_id=site.id,
+                original_id="p2",
+                type_name="电影",
+            ),
+            _meta(seed, keywords=[], genres=[]),
+            _meta(candidate, keywords=[], genres=[]),
+        ]
+    )
+    await db_session.commit()
+
+    result = await related_for_video(db_session, seed.id, limit=5)
+
+    assert [node["id"] for node in result["nodes"]] == [candidate.id]
+    assert "导演 王五" in result["nodes"][0]["shared_people"]
+    rel._people_stats_cache.clear()
+
+
+@pytest.mark.asyncio
 async def test_unknown_video_raises(db_session) -> None:
     with pytest.raises(LookupError):
         await related_for_video(db_session, 999999, limit=10)

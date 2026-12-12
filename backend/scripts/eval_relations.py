@@ -43,7 +43,11 @@ async def dump(db, video_id: int, label: str, limit: int) -> None:
     seed = data["seed"]
     print(f"\n--- [{label}] {seed['title']} ({seed['year']}) tags={seed['local_tags']}")
     for node in data["nodes"]:
-        shared = node.get("shared_keywords", [])[:2] + node.get("shared_tags", [])
+        shared = (
+            node.get("shared_keywords", [])[:2]
+            + node.get("shared_tags", [])
+            + node.get("shared_people", [])
+        )
         print(f"  {node['score']:.3f}  {node['title'][:26]}  {shared}")
 
 
@@ -52,13 +56,22 @@ async def main() -> None:
     parser.add_argument("--ids", type=int, nargs="*", default=[])
     parser.add_argument("--titles", nargs="*", default=DEFAULT_TITLES)
     parser.add_argument("--limit", type=int, default=6)
+    parser.add_argument("--without-people", action="store_true")
     args = parser.parse_args()
 
     base_factor = rel.LOCAL_TAG_FACTOR
     original_tags = rel._local_tags_by_video
+    original_people = rel._local_people_by_video
 
     async def no_tags(*_args, **_kwargs):
         return {}
+
+    async def no_people(*_args, **_kwargs):
+        return {}
+
+    modes = [("无本地标签", 0.0, True), ("当前", base_factor, True)]
+    if args.without_people:
+        modes.append(("关人物", base_factor, False))
 
     async with async_session_factory() as db:
         seeds = (
@@ -66,13 +79,15 @@ async def main() -> None:
             if args.ids
             else await resolve_ids(db, args.titles)
         )
-        for label, factor in (("无本地标签", 0.0), ("当前", base_factor)):
+        for label, factor, people_on in modes:
             rel.LOCAL_TAG_FACTOR = factor
             rel._local_tags_by_video = no_tags if factor == 0 else original_tags
+            rel._local_people_by_video = original_people if people_on else no_people
             for video_id, _title in seeds:
                 await dump(db, video_id, label, args.limit)
     rel.LOCAL_TAG_FACTOR = base_factor
     rel._local_tags_by_video = original_tags
+    rel._local_people_by_video = original_people
     await engine.dispose()
 
 
