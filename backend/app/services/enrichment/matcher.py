@@ -28,6 +28,27 @@ EDITION_RE = re.compile(
 )
 FULL_BRACKET_RE = re.compile(r"^[\(（\[【](.{1,80})[\)）\]】]$")
 
+# 括号里只放元数据（年份/地区/上下部/语言/画质）时，整个括号可以丢
+BRACKET_META_RE = re.compile(
+    r"^(?:"
+    r"(?:19|20)\d{2}\s*年?|"
+    r"(?:韩版|日版|美版|港版|台版|泰版|英版|法版|印版|俄版|"
+    r"国产|大陆|香港|台湾|韩国|日本|美国|英国|法国)|"
+    r"(?:上|下|上集|下集|上篇|下篇|前篇|后篇)|"
+    r"第\s*[0-9一二三四五六七八九十]+\s*[季部]|"
+    r"(?:国语|粤语|原声|中字|双语|英语|日语|韩语|中英|"
+    r"HD|BD|4K|1080P|720P|高清|超清|蓝光|"
+    r"完整版|未删减|加长版|彩蛋版|导演剪辑版|重制版|修复版)"
+    r")$",
+    re.IGNORECASE,
+)
+PART_RE = re.compile(
+    r"[\(（]\s*(上|下|上集|下集|上篇|下篇|前篇|后篇|"
+    r"第\s*[0-9一二三四五六七八九十]+\s*[季部])\s*[\)）]"
+    r"|(第\s*[0-9一二三四五六七八九十]+\s*[季部])"
+)
+CN_DIGITS = "零一二三四五六七八九"
+
 # 解说、预告、花絮是独立视频，不是原片，不能拿去和 TMDB 正片匹配
 NON_WORK_TITLE_PATTERN = (
     r"影视解说|电影解说|预告片|花絮|速看|混剪|"
@@ -75,7 +96,11 @@ def clean_title(raw: str) -> str:
 
     def _drop_junk_bracket(match: re.Match[str]) -> str:
         inner = match.group(1).casefold()
-        if any(tok in inner for tok in JUNK_TOKENS) or EDITION_RE.search(inner):
+        if (
+            any(tok in inner for tok in JUNK_TOKENS)
+            or EDITION_RE.search(inner)
+            or BRACKET_META_RE.fullmatch(inner)
+        ):
             return " "
         return match.group(0)
 
@@ -90,12 +115,62 @@ def clean_title(raw: str) -> str:
     return s.strip(SEP).strip()
 
 
+def _extract_part(raw: str) -> str:
+    match = PART_RE.search(raw or "")
+    if not match:
+        return ""
+    return re.sub(r"\s+", "", match.group(1) or match.group(2) or "")
+
+
+def _cn_part(part: str) -> str:
+    match = re.fullmatch(r"第(\d+)([季部])", part)
+    if not match:
+        return ""
+    number = int(match.group(1))
+    if number >= len(CN_DIGITS):
+        return ""
+    return f"第{CN_DIGITS[number]}{match.group(2)}"
+
+
+def _script_variants(base: str) -> list[str]:
+    """中英混排时拆成纯中文、纯英文两个查询。"""
+    if not re.search(r"[\u4e00-\u9fff]", base):
+        return []
+    if not re.search(r"[A-Za-z]{3,}", base):
+        return []
+    latin = " ".join(re.findall(r"[A-Za-z][A-Za-z0-9'&.\-]*", base)).strip()
+    cjk = re.sub(r"[A-Za-z][A-Za-z0-9'&.\-]*", " ", base)
+    cjk = re.sub(r"\s+", " ", cjk).strip().strip(SEP)
+    variants: list[str] = []
+    if len(cjk) >= 2:
+        variants.append(cjk)
+    if len(latin) >= 3:
+        variants.append(latin)
+    return variants
+
+
 def query_variants(raw: str) -> list[str]:
-    """生成搜索用变体：原样 → 去版本后缀 → 去季/部 → 去冒号副标题 → 去地区前缀/年份。"""
+    """生成搜索变体：主标题 → 分部 → 去季/部 → 去冒号副标题 → 中英拆分 → 去地区/年份。"""
     base = clean_title(raw)
     if not base:
         return []
     out: list[str] = [base]
+
+    part = _extract_part(raw)
+    if part and not base.endswith(part):
+        for candidate in (
+            f"{base} {part}",
+            f"{base}（{part}）",
+            f"{base}{part}",
+        ):
+            if candidate not in out:
+                out.append(candidate)
+        cn_part = _cn_part(part)
+        if cn_part:
+            for candidate in (f"{base} {cn_part}", f"{base}（{cn_part}）"):
+                if candidate not in out:
+                    out.append(candidate)
+
     stripped = SEASON_RE.sub("", base).strip()
     if stripped and stripped not in out:
         out.append(stripped)
@@ -106,6 +181,17 @@ def query_variants(raw: str) -> list[str]:
             prefix = item.split(sep, 1)[0].strip()
             if len(prefix) >= 2 and prefix not in out:
                 out.append(prefix)
+    for item in list(out):
+        for variant in _script_variants(item):
+            if variant not in out:
+                out.append(variant)
+        for sep in ("|", "｜", "/", "／"):
+            if sep not in item:
+                continue
+            for piece in item.split(sep):
+                piece = piece.strip()
+                if len(piece) >= 2 and piece not in out:
+                    out.append(piece)
     for item in list(out):
         prefixed = REGION_PREFIX_RE.sub("", item).strip()
         if prefixed and prefixed not in out:

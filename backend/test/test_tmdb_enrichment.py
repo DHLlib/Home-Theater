@@ -68,6 +68,21 @@ def test_non_work_titles_are_not_enriched() -> None:
     assert not is_non_work_title("解说员")
 
 
+def test_clean_title_drops_bracket_metadata() -> None:
+    assert clean_title("拨云见日(2025)") == "拨云见日"
+    assert clean_title("荣耀(韩版)") == "荣耀"
+    assert clean_title("迷雾中的她(下)") == "迷雾中的她"
+
+
+def test_query_variants_keeps_part_and_script_variants() -> None:
+    assert "迷雾中的她 下" in query_variants("迷雾中的她(下)")
+    assert "我是K 第二部" in query_variants("我是K（第2部）")
+    dune = query_variants("沙丘 Dune")
+    assert "沙丘" in dune
+    assert "Dune" in dune
+    assert "片名B" in query_variants("片名A|片名B")
+
+
 def test_query_variants_handles_season_and_region_prefix() -> None:
     assert "真正的侦探" in query_variants("真正的侦探 第二季")
     assert "我可能不会爱你" in query_variants("日版我可能不会爱你")
