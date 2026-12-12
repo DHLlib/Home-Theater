@@ -49,6 +49,15 @@ PART_RE = re.compile(
 )
 CN_DIGITS = "零一二三四五六七八九"
 
+# 模糊兜底阈值：只在前面的精确/别名匹配都失败后使用
+FUZZY_MIN_SIMILARITY = 0.45
+FUZZY_MIN_SIMILARITY_YEAR_DRIFT = 0.65
+FUZZY_MIN_SIMILARITY_NO_YEAR = 0.90
+FUZZY_MIN_SIMILARITY_UNCONTAINED = 0.85
+FUZZY_MIN_CONFIDENCE = 0.55
+PART_DIGITS_RE = re.compile(r"第\s*\d+\s*[季部]")
+DIGITS_RE = re.compile(r"\d+")
+
 # 解说、预告、花絮是独立视频，不是原片，不能拿去和 TMDB 正片匹配
 NON_WORK_TITLE_PATTERN = (
     r"影视解说|电影解说|预告片|花絮|速看|混剪|"
@@ -292,6 +301,62 @@ def acceptance(
         and candidate.similarity >= 0.90
         and candidate.confidence >= 0.80
     ), False
+
+
+def _standalone_digits(text: str) -> set[str]:
+    cleaned = PART_DIGITS_RE.sub("", text or "")
+    return set(DIGITS_RE.findall(cleaned))
+
+
+def fuzzy_acceptance(candidate: Candidate, year: int | None, query: str) -> bool:
+    """低相似度兜底：排名第一、年份接近、序号一致，才允许模糊命中。
+
+    序号校验用于区分续集：查询里的「4」不能匹配到候选里的「3」；
+    「第2部/第二季」这种分部数字不算序号，先剔除再比较。
+    """
+    if candidate.rank != 0:
+        return False
+    query_norm = normalize(query)
+    if len(query_norm) < 4:
+        return False
+    best_title = ""
+    best_similarity = 0.0
+    for title in candidate_titles(candidate.item):
+        similarity = SequenceMatcher(
+            None, query_norm, normalize(title)
+        ).ratio()
+        if similarity > best_similarity:
+            best_similarity = similarity
+            best_title = title
+    if not best_title or best_similarity < FUZZY_MIN_SIMILARITY:
+        return False
+    query_digits = _standalone_digits(query)
+    title_digits = _standalone_digits(best_title)
+    if query_digits != title_digits and (query_digits or title_digits):
+        return False
+    title_norm = normalize(best_title)
+    shorter = min(len(query_norm), len(title_norm))
+    contained = shorter >= 3 and (
+        query_norm in title_norm or title_norm in query_norm
+    )
+    if contained:
+        min_similarity = FUZZY_MIN_SIMILARITY
+    else:
+        min_similarity = FUZZY_MIN_SIMILARITY_UNCONTAINED
+    if best_similarity < min_similarity:
+        return False
+    if year is None or candidate.year is None:
+        return best_similarity >= FUZZY_MIN_SIMILARITY_NO_YEAR
+    delta = abs(year - candidate.year)
+    if delta == 0:
+        return best_similarity >= min_similarity
+    if delta == 1:
+        return best_similarity >= (
+            FUZZY_MIN_SIMILARITY_YEAR_DRIFT
+            if contained
+            else FUZZY_MIN_SIMILARITY_UNCONTAINED
+        )
+    return False
 
 
 def matches_alias(titles: list[str], query: str) -> bool:

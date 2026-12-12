@@ -46,12 +46,14 @@ from app.services.catalog.aggregator import normalize_title
 
 from .client import TmdbAuthError, TmdbClient, TmdbError, TmdbUnavailable
 from .matcher import (
+    FUZZY_MIN_CONFIDENCE,
     NON_WORK_TITLE_PATTERN,
     Candidate,
     Query,
     acceptance,
     build_queries,
     candidate_year,
+    fuzzy_acceptance,
     is_non_work_title,
     matches_alias,
     normalize,
@@ -707,6 +709,7 @@ class _Match:
 async def _match(
     client: TmdbClient, queries: list[Query], year: int | None
 ) -> _Match | None:
+    fuzzy_candidates: list[tuple[Query, Candidate]] = []
     for query in queries:
         query_norm = normalize(query.text)
         candidates: list[Candidate] = []
@@ -737,6 +740,15 @@ async def _match(
             titles = await client.alternative_titles(best.media_type, tmdb_id)
             if matches_alias(titles, query.text):
                 return _Match(best, "alias", TMDB_MATCH_ALIAS_CONFIDENCE, query.text)
+        if (
+            not (query.season and best.media_type == "tv")
+            and best.confidence >= FUZZY_MIN_CONFIDENCE
+            and fuzzy_acceptance(best, year, query.text)
+        ):
+            fuzzy_candidates.append((query, best))
+    if fuzzy_candidates:
+        query, best = max(fuzzy_candidates, key=lambda item: item[1].confidence)
+        return _Match(best, "fuzzy", best.confidence, query.text)
     return None
 
 

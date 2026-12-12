@@ -17,6 +17,7 @@ from app.services.enrichment.matcher import (
     acceptance,
     build_queries,
     clean_title,
+    fuzzy_acceptance,
     is_non_work_title,
     matches_alias,
     normalize,
@@ -81,6 +82,40 @@ def test_query_variants_keeps_part_and_script_variants() -> None:
     assert "沙丘" in dune
     assert "Dune" in dune
     assert "片名B" in query_variants("片名A|片名B")
+
+
+def test_fuzzy_acceptance_guards_sequels_and_years() -> None:
+    exact = _candidate(
+        "复仇者联盟4：终局之战",
+        "2019-04-24",
+        "复仇者联盟4终局之战加长版",
+        2019,
+    )
+    assert fuzzy_acceptance(exact, 2019, "复仇者联盟4终局之战加长版")
+
+    sequel = _candidate(
+        "复仇者联盟3：无限战争",
+        "2018-04-25",
+        "复仇者联盟4终局之战",
+        2019,
+    )
+    assert not fuzzy_acceptance(sequel, 2019, "复仇者联盟4终局之战")
+
+    drift = _candidate("流浪地球", "2019-02-05", "流浪地球", 2020)
+    assert fuzzy_acceptance(drift, 2020, "流浪地球")
+    distant = _candidate("流浪地球", "2019-02-05", "流浪地球", 2021)
+    assert not fuzzy_acceptance(distant, 2021, "流浪地球")
+
+    part = _candidate("我是K", "2026-01-01", "我是K第2部", 2026)
+    assert fuzzy_acceptance(part, 2026, "我是K第2部")
+
+    shared_words = _candidate(
+        "Snow Man：《RAYS》东京巨蛋巡回演唱会",
+        "2025-01-01",
+        "与Snow Man同行",
+        2025,
+    )
+    assert not fuzzy_acceptance(shared_words, 2025, "与Snow Man同行")
 
 
 def test_query_variants_handles_season_and_region_prefix() -> None:
