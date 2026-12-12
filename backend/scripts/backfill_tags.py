@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import sys
 import time
 from pathlib import Path
@@ -40,7 +41,18 @@ async def backfill_site(
     base = site.base_url.rstrip("/") + "/"
     updated = 0
     scanned = 0
-    page = max(start_page, 1)
+    cursor_path = (
+        Path(__file__).resolve().parents[2] / ".tmp" / f"backfill_tags_{site.id}.json"
+    )
+    if start_page <= 0:
+        try:
+            cursor = json.loads(cursor_path.read_text(encoding="utf-8"))
+            page = max(int(cursor.get("next_page", 1)), 1)
+            print(f"  从游标续跑 page={page}")
+        except (OSError, ValueError, TypeError):
+            page = 1
+    else:
+        page = max(start_page, 1)
     failures = 0
     async with httpx.AsyncClient(timeout=25, follow_redirects=True) as client:
         while max_pages <= 0 or page <= max_pages:
@@ -62,6 +74,7 @@ async def backfill_site(
             failures = 0
             items = payload.get("list") or []
             if not items:
+                cursor_path.unlink(missing_ok=True)
                 break
 
             rows = []
@@ -91,6 +104,12 @@ async def backfill_site(
                     await db.commit()
                 updated += len(rows)
 
+            if not dry_run:
+                cursor_path.parent.mkdir(parents=True, exist_ok=True)
+                cursor_path.write_text(
+                    json.dumps({"next_page": page + 1}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
             if page % 20 == 0:
                 print(
                     f"  page={page} scanned={scanned} tagged={updated} "
@@ -109,7 +128,7 @@ async def main() -> None:
     parser.add_argument("--site-name", action="append", default=[])
     parser.add_argument("--all-tag-sites", action="store_true")
     parser.add_argument("--max-pages", type=int, default=0)
-    parser.add_argument("--start-page", type=int, default=1)
+    parser.add_argument("--start-page", type=int, default=0)
     parser.add_argument("--rps", type=float, default=4.0)
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
