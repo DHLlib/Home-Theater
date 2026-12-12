@@ -14,6 +14,10 @@ vi.mock("../../api/discovery", () => ({
   getRelatedVideos: vi.fn(),
 }));
 
+vi.mock("../../components/DetailContent", () => ({
+  default: ({ item }: { item: { title: string } }) => <h2>{item.title}</h2>,
+}));
+
 const RELATED: DiscoveryRelated = {
   seed: {
     id: 1,

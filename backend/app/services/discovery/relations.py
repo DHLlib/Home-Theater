@@ -15,7 +15,12 @@ from collections import Counter
 from sqlalchemy import String, cast, func, or_, select, text
 
 from app.constants import TMDB_SKIP_TYPE_KEYWORDS
-from app.models import AggregatedVideoV3, VideoCache, VideoMetaExternal
+from app.models import (
+    AggregatedSource,
+    AggregatedVideoV3,
+    VideoCache,
+    VideoMetaExternal,
+)
 from app.services.enrichment.service import work_key
 
 PROVIDER = "tmdb"
@@ -318,11 +323,30 @@ async def _local_facts_by_video(db, video_ids: list[int]) -> dict[int, dict[str,
     return facts
 
 
+async def _sources_for_video(db, video_id: int) -> list[dict]:
+    rows = (
+        await db.execute(
+            select(AggregatedSource).where(
+                AggregatedSource.aggregated_video_id == video_id
+            )
+        )
+    ).scalars().all()
+    return [
+        {
+            "site_id": row.site_id,
+            "original_id": row.original_id,
+            "site_name": row.site_name,
+        }
+        for row in rows
+    ]
+
+
 def _seed_payload(
     video: AggregatedVideoV3,
     meta: VideoMetaExternal | None,
     local_tags: list[str] | None = None,
     facts: dict[str, str] | None = None,
+    sources: list[dict] | None = None,
 ) -> dict:
     facts = facts or {}
     return {
@@ -347,6 +371,7 @@ def _seed_payload(
         "director": facts.get("director") or None,
         "actors": facts.get("actors") or None,
         "area": facts.get("area") or None,
+        "sources": sources or [],
         "intro": (meta.intro or None) if meta else None,
         "collection": meta.collection_name if meta else None,
     }
@@ -366,7 +391,14 @@ async def meta_for_video(db, video_id: int) -> dict:
     )
     tags = await _local_tags_by_video(db, [video_id])
     facts = await _local_facts_by_video(db, [video_id])
-    return _seed_payload(video, meta, tags.get(video_id, []), facts.get(video_id))
+    sources = await _sources_for_video(db, video_id)
+    return _seed_payload(
+        video,
+        meta,
+        tags.get(video_id, []),
+        facts.get(video_id),
+        sources,
+    )
 
 
 def _score(
@@ -489,7 +521,8 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
         )
     )
     facts = (await _local_facts_by_video(db, [video.id])).get(video.id, {})
-    seed = _seed_payload(video, meta, facts=facts)
+    sources = await _sources_for_video(db, video.id)
+    seed = _seed_payload(video, meta, facts=facts, sources=sources)
     if meta is None:
         return {"seed": seed, "nodes": []}
 

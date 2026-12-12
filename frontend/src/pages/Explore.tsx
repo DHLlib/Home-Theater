@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { searchVideos } from "../api/videos";
 import { getRelatedVideos } from "../api/discovery";
 import ConstellationGraph from "../components/explore/ConstellationGraph";
+import DetailContent from "../components/DetailContent";
 import { ChevronDownIcon } from "../components/icons";
 import { formatNumber } from "../components/ops/ops";
 import PosterImage from "../components/PosterImage";
@@ -92,6 +93,20 @@ export default function Explore() {
 
   const seed = related?.seed ?? null;
   const nodes = useMemo(() => related?.nodes ?? [], [related]);
+  const detailItem = useMemo<AggregatedVideo | null>(
+    () =>
+      seed
+        ? {
+            id: seed.id,
+            title: seed.title,
+            year: seed.year,
+            poster_url: seed.poster_url,
+            poster_urls: [],
+            sources: seed.sources ?? [],
+          }
+        : null,
+    [seed]
+  );
 
   return (
     <div className="explore-page">
@@ -211,7 +226,9 @@ export default function Explore() {
           )}
 
           {seed && (
-            <aside className={`explore-card${cardCollapsed ? " is-collapsed" : ""}`}>
+            <aside
+              className={`explore-card explore-detail-card${cardCollapsed ? " is-collapsed" : ""}`}
+            >
               <button
                 type="button"
                 className="explore-card-toggle"
@@ -221,64 +238,32 @@ export default function Explore() {
               >
                 <ChevronDownIcon />
               </button>
-              <p className="explore-card-kicker">当前中心</p>
-              <div className="explore-card-head">
-                <div className="explore-card-poster">
-                  <PosterImage
-                    title={seed.title}
-                    year={seed.year}
-                    posterUrl={seed.poster_url}
-                    alt={seed.title}
-                    loading="lazy"
-                    style={{ width: "100%" }}
-                    placeholder={<div className="explore-card-poster-empty" />}
-                  />
-                </div>
-                <div className="explore-card-heading">
+              {cardCollapsed ? (
+                <div className="explore-detail-compact">
+                  <p className="explore-card-kicker">当前中心</p>
                   <h2>
                     {seed.title}
                     {seed.year ? <span>{seed.year}</span> : null}
                   </h2>
-                  <p className="explore-card-meta">
-                    {formatNumber(seed.source_count)} 个来源
-                    {seed.media_type === "movie"
-                      ? " · 电影"
-                      : seed.media_type === "tv"
-                        ? " · 剧集"
-                        : ""}
-                    {seed.collection ? ` · 合集《${seed.collection}》` : ""}
-                  </p>
                 </div>
-              </div>
-              {(seed.director || seed.actors) && (
-                <p className="explore-card-credits">
-                  {seed.director ? <span>导演 {seed.director}</span> : null}
-                  {seed.actors ? <span>演员 {seed.actors}</span> : null}
-                </p>
-              )}
-              {seed.genres.length > 0 && (
-                <p className="explore-card-tags">
-                  {seed.genres.map((genre) => (
-                    <span key={genre}>{genre}</span>
-                  ))}
-                </p>
-              )}
-              {seed.intro && (
-                <p className="explore-card-intro">{seed.intro}</p>
-              )}
-              {!seed.matched ? (
-                <p className="explore-card-note">
-                  这部片还没有 TMDB 元数据，等后台补全完成后再看看。
-                </p>
-              ) : nodes.length === 0 ? (
-                <p className="explore-card-note">
-                  暂时没有找到足够相关的作品（关键词和类型都太少见）。
-                </p>
-              ) : (
-                <p className="explore-card-note">
-                  已连出 {formatNumber(nodes.length)} 部相关作品，点击节点继续探索。
-                </p>
-              )}
+              ) : detailItem ? (
+                <div className="explore-detail-body">
+                  <DetailContent item={detailItem} variant="sheet" />
+                  {!seed.matched ? (
+                    <p className="explore-detail-note">
+                      这部片还没有 TMDB 元数据，等后台补全完成后再看看。
+                    </p>
+                  ) : nodes.length === 0 ? (
+                    <p className="explore-detail-note">
+                      暂时没有找到足够相关的作品（关键词和类型都太少见）。
+                    </p>
+                  ) : (
+                    <p className="explore-detail-note">
+                      已连出 {formatNumber(nodes.length)} 部相关作品，点击节点继续探索。
+                    </p>
+                  )}
+                </div>
+              ) : null}
             </aside>
           )}
 

@@ -701,6 +701,7 @@ export interface DiscoverySeed {
   director?: string | null;
   actors?: string | null;
   area?: string | null;
+  sources?: SourceRef[];
   intro?: string | null;
   collection: string | null;
 }
