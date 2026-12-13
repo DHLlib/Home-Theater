@@ -256,16 +256,16 @@ _INCREMENTAL_FALLBACK_THRESHOLD = 10000
 _SOURCE_ROWS_SELECT = """WITH
         year_freq AS (
             SELECT
-                COALESCE(norm_title, '') AS norm_title,
+                COALESCE(norm_title, '') COLLATE "C" AS norm_title,
                 year,
                 COUNT(*) AS freq,
                 ROW_NUMBER() OVER (
-                    PARTITION BY COALESCE(norm_title, '')
+                    PARTITION BY COALESCE(norm_title, '') COLLATE "C"
                     ORDER BY COUNT(*) DESC, year DESC
                 ) AS rn
             FROM video_cache
             WHERE year IS NOT NULL
-            GROUP BY COALESCE(norm_title, ''), year
+            GROUP BY COALESCE(norm_title, '') COLLATE "C", year
         ),
         best_year AS (
             SELECT norm_title, year AS best_year
@@ -283,11 +283,11 @@ _SOURCE_ROWS_SELECT = """WITH
                 vc.type_id,
                 vc.remarks,
                 vc.source_updated_at,
-                COALESCE(vc.norm_title, '') AS norm_title,
+                COALESCE(vc.norm_title, '') COLLATE "C" AS norm_title,
                 COALESCE(vc.year, byw.best_year) AS year
             FROM video_cache vc
             LEFT JOIN best_year byw
-                ON byw.norm_title = COALESCE(vc.norm_title, '')
+                ON byw.norm_title = COALESCE(vc.norm_title, '') COLLATE "C"
         )
         SELECT
             av.id,
@@ -528,6 +528,41 @@ async def _clear_aggregated_tables(db: AsyncSession) -> None:
     await db.execute(delete(AggregatedVideoV3))
 
 
+async def _reconcile_source_counts(db: AsyncSession) -> int:
+    """用 aggregated_sources 的事实回填 source_count，返回修正行数。
+
+    视频表与来源表是两条独立 INSERT，但都读 video_cache。READ COMMITTED 下每条
+    语句各取一个新快照：重建窗口里爬虫新写入的行会被来源语句看到、却不在视频语句
+    的统计里，产出 source_count 与实际来源数不一致的聚合行（2026-12-13 的重建就
+    出现过 1 行）。这里以来源表为准回填，让不变量恒成立，且只写有偏差的行。
+
+    没有把整个重建放进 REPEATABLE READ：同一事务里还会全量更新
+    site_remote_categories（refresh_remote_source_counts），而爬虫持续在写这些行
+    的 last_seen_at；REPEATABLE READ 下会直接抛
+    "could not serialize access due to concurrent update"，把整次 25 分钟的重建
+    在收尾阶段回滚。
+    """
+    result = await db.execute(
+        text(
+            """
+            UPDATE aggregated_videos av
+            SET source_count = src.cnt
+            FROM (
+                SELECT aggregated_video_id, count(*) AS cnt
+                FROM aggregated_sources
+                GROUP BY aggregated_video_id
+            ) src
+            WHERE src.aggregated_video_id = av.id
+              AND av.source_count <> src.cnt
+            """
+        )
+    )
+    fixed = int(result.rowcount or 0)
+    if fixed:
+        logger.info("聚合重建回填 source_count: %d 行", fixed)
+    return fixed
+
+
 async def _rebuild_aggregated_tables_pg(
     db: AsyncSession, *, commit: bool = True
 ) -> bool:
@@ -550,8 +585,13 @@ async def _rebuild_aggregated_tables_pg(
             (title, year, poster_url, norm_title, latest_updated_at, source_count, cached_at)
         WITH
         norm AS (
+            -- 分组键钉到 COLLATE "C"（字节序）：本机库的 libc collation 是
+            -- Chinese (Simplified)_China.936，strcoll 不保证全序，排序后相等键
+            -- 可能不相邻，GroupAggregate 会把同一组拆成两行（字节完全相同也能
+            -- 拆），撞上 (norm_title, year) 唯一索引。字节序同时也是唯一索引的
+            -- 比较语义，两边口径一致。
             SELECT
-                vc.title,
+                vc.title COLLATE "C" AS title,
                 vc.year,
                 vc.poster_url,
                 vc.site_id,
@@ -560,7 +600,7 @@ async def _rebuild_aggregated_tables_pg(
                 vc.type_id,
                 vc.remarks,
                 vc.source_updated_at,
-                COALESCE(vc.norm_title, '') AS norm_title
+                COALESCE(vc.norm_title, '') COLLATE "C" AS norm_title
             FROM video_cache vc
         ),
         year_freq AS (
@@ -654,6 +694,7 @@ async def _rebuild_aggregated_tables_pg(
         )
         # 同事务内 sources 依赖刚插入的视频行；SET LOCAL 在提交前始终有效。
         await db.execute(sql_sources)
+        await _reconcile_source_counts(db)
         if commit:
             await db.commit()
         return True
