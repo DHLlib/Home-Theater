@@ -1,4 +1,4 @@
-import { get, put } from "./client";
+import { get, post, put } from "./client";
 
 export const getDownloadRoot = async (): Promise<string | null> => {
   try {
@@ -82,3 +82,36 @@ export const getPlaybackFeatures = () =>
 
 export const updatePlaybackFeatures = (changes: PlaybackFeatureChanges) =>
   put<PlaybackFeatureSettings>("/api/settings/playback-features", changes);
+
+export interface IngestFilterSettings {
+  enabled: boolean;
+  keywords: string[];
+  match_type_name: boolean;
+  defaults: string[];
+  max_keywords: number;
+}
+
+export interface IngestFilterPayload {
+  enabled: boolean;
+  keywords: string[];
+  match_type_name: boolean;
+}
+
+export const getIngestFilter = () =>
+  get<IngestFilterSettings>("/api/settings/ingest-filter");
+
+export const setIngestFilter = (payload: IngestFilterPayload) =>
+  put<Omit<IngestFilterSettings, "defaults" | "max_keywords">>(
+    "/api/settings/ingest-filter",
+    payload
+  );
+
+export interface PurgeIngestResult {
+  deleted: number;
+  titles: number;
+  truncated: boolean;
+  refreshed: boolean;
+}
+
+export const purgeIngestFilter = () =>
+  post<PurgeIngestResult>("/api/settings/ingest-filter/purge", undefined, 120000);

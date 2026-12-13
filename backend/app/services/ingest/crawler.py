@@ -89,6 +89,7 @@ from app.services.ingest.crawler_state import (
     update_stats_cache,
 )
 from app.services.ingest.fill_status import fill_status_tracker
+from app.services.ingest.filter_rules import load_filter_rules
 from app.services.sources.source_client import SourceChallengeError, SourceClient
 
 logger = logging.getLogger(__name__)
@@ -1104,6 +1105,7 @@ class Crawler:
             site_id=site.id, base_url=site.base_url, name=site.name
         )
         affected_norm_titles: set[str] = set()
+        blocked_count = 0
 
         try:
             state = await self._load_state()
@@ -1112,6 +1114,7 @@ class Crawler:
 
             async with self._db_factory() as db:
                 categories = await self._get_site_categories(db, site)
+                filter_rules = await load_filter_rules(db)
             if not categories:
                 categories = [None]
 
@@ -1146,6 +1149,11 @@ class Crawler:
                         page_items_count += len(items)
                         for item in items:
                             entry = self._build_list_entry(site.id, item)
+                            if filter_rules.blocks(
+                                entry["title"], entry.get("type_name")
+                            ):
+                                blocked_count += 1
+                                continue
                             batch_entries.append(entry)
                             # 全量时统一后补 videolist
                             need_videolist.append(entry)
@@ -1233,6 +1241,10 @@ class Crawler:
             await client.aclose()
             await self._update_stats_cache()
             await self._refresh_aggregated_cache(affected_norm_titles=affected_norm_titles)
+            if blocked_count:
+                logger.info(
+                    "采集过滤 site=%s type=full 拦截 %d 条", site.name, blocked_count
+                )
 
     # ------------------------------------------------------------------
     # 增量刮削（单站点）
@@ -1255,9 +1267,11 @@ class Crawler:
         )
 
         affected_norm_titles: set[str] = set()
+        blocked_count = 0
 
         async with self._db_factory() as db:
             categories = await self._get_site_categories(db, site)
+            filter_rules = await load_filter_rules(db)
         if not categories:
             categories = [None]
 
@@ -1309,6 +1323,11 @@ class Crawler:
                     # 3. 逐条判断新增 / 更新 / 跳过
                     for item in page_items:
                         entry = self._build_list_entry(site.id, item)
+                        if filter_rules.blocks(
+                            entry["title"], entry.get("type_name")
+                        ):
+                            blocked_count += 1
+                            continue
                         existing = existing_map.get(entry["original_id"])
                         item_vod_time = item.get("updated_at")
 
@@ -1393,6 +1412,12 @@ class Crawler:
             await client.aclose()
             await self._update_stats_cache()
             await self._refresh_aggregated_cache(affected_norm_titles=affected_norm_titles)
+            if blocked_count:
+                logger.info(
+                    "采集过滤 site=%s type=incremental 拦截 %d 条",
+                    site.name,
+                    blocked_count,
+                )
 
     # ------------------------------------------------------------------
     # 内部工具

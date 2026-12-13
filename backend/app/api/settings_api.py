@@ -9,7 +9,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import AppConfig
+from app.services.catalog.aggregator import refresh_aggregated_view
 from app.services.downloads import downloader
+from app.services.ingest.filter_rules import (
+    DEFAULT_KEYWORDS,
+    MAX_KEYWORDS,
+    FilterRules,
+    load_filter_rules,
+    normalize_keywords,
+    purge_matching_entries,
+    save_filter_rules,
+)
 from app.services.settings import feature_settings
 from app.services.downloads.ad_filter import is_ad_filter_enabled, set_ad_filter_enabled
 from app.services.playback.playback_enhancement import ENHANCEMENT_ALGORITHM, enhancement_available
@@ -176,4 +186,59 @@ async def set_playback_features_api(
         "enhancement_available": enhancement_available(),
         "algorithm": ENHANCEMENT_ALGORITHM,
         "target_height": PLAYBACK_ENHANCEMENT_TARGET_HEIGHT,
+    }
+
+
+# ------------------------------------------------------------------
+# 采集过滤：命中关键词的条目在入库前丢弃
+# ------------------------------------------------------------------
+
+
+@router.get("/ingest-filter")
+async def get_ingest_filter_api(db: AsyncSession = Depends(get_db)):
+    rules = await load_filter_rules(db)
+    return {
+        **rules.as_dict(),
+        "defaults": list(DEFAULT_KEYWORDS),
+        "max_keywords": MAX_KEYWORDS,
+    }
+
+
+@router.put("/ingest-filter")
+async def set_ingest_filter_api(
+    body: dict = Body(...), db: AsyncSession = Depends(get_db)
+):
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise validation_error("enabled must be a boolean")
+    match_type_name = body.get("match_type_name", True)
+    if not isinstance(match_type_name, bool):
+        raise validation_error("match_type_name must be a boolean")
+    keywords = normalize_keywords(body.get("keywords"))
+    if enabled and not keywords:
+        raise validation_error("启用过滤时至少要有一个关键词")
+    rules = FilterRules(
+        enabled=enabled, keywords=keywords, match_type_name=match_type_name
+    )
+    return (await save_filter_rules(db, rules)).as_dict()
+
+
+@router.post("/ingest-filter/purge")
+async def purge_ingest_filter_api(db: AsyncSession = Depends(get_db)):
+    """清理已经入库的命中条目；每次最多一批，前端可重复调用。"""
+    rules = await load_filter_rules(db)
+    if not rules.enabled or not rules.keywords:
+        raise validation_error("过滤规则未启用或没有关键词，没有可清理的条目")
+
+    result = await purge_matching_entries(db, rules)
+    refreshed = False
+    if result["titles"]:
+        refreshed = await refresh_aggregated_view(
+            db, affected_norm_titles=set(result["titles"])
+        )
+    return {
+        "deleted": result["deleted"],
+        "titles": len(result["titles"]),
+        "truncated": result["truncated"],
+        "refreshed": refreshed,
     }

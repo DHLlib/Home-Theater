@@ -1,6 +1,7 @@
 import { Navigate, useSearchParams } from "react-router-dom";
 import CategorySettings from "../components/category-settings/CategorySettings";
 import DownloadSettings from "../components/DownloadSettings";
+import IngestFilterSettings from "../components/IngestFilterSettings";
 
 function FolderIcon({ size = 16 }: { size?: number }) {
   return (
@@ -39,11 +40,30 @@ function TagIcon({ size = 16 }: { size?: number }) {
   );
 }
 
-type TabKey = "categories" | "download";
+type TabKey = "categories" | "download" | "filter";
+
+function FilterIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M22 3H2l8 9.46V19l4 2v-8.54z" />
+    </svg>
+  );
+}
 
 const TABS: { key: TabKey; label: string; icon: React.ReactNode }[] = [
   { key: "categories", label: "分类设置", icon: <TagIcon size={14} /> },
   { key: "download", label: "下载设置", icon: <FolderIcon size={14} /> },
+  { key: "filter", label: "采集过滤", icon: <FilterIcon size={14} /> },
 ];
 
 export default function Settings() {
@@ -60,7 +80,12 @@ export default function Settings() {
     typeof window !== "undefined" &&
     (window.innerWidth < 768 ||
       /Mobi|Android|iPhone/i.test(navigator.userAgent));
-  const activeTab: TabKey = tabParam === "download" ? "download" : "categories";
+  const activeTab: TabKey =
+    tabParam === "download"
+      ? "download"
+      : tabParam === "filter"
+      ? "filter"
+      : "categories";
   const setActiveTab = (key: TabKey) => {
     const next = new URLSearchParams(searchParams);
     next.set("tab", key);
@@ -122,6 +147,9 @@ export default function Settings() {
 
       {/* 下载设置 */}
       {activeTab === "download" && <DownloadSettings />}
+
+      {/* 采集过滤 */}
+      {activeTab === "filter" && <IngestFilterSettings />}
     </div>
   );
 }
