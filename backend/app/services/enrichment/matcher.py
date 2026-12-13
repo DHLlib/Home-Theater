@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
+from app.constants import NON_WORK_TITLE_PATTERN
+
 # 标题尾部/括号里的噪声标记；出现这些词时可以整段丢掉
 JUNK_TOKENS = (
     "国语", "粤语", "普通话", "中字", "中文字幕", "双语", "无字", "原声",
@@ -58,11 +60,8 @@ FUZZY_MIN_CONFIDENCE = 0.55
 PART_DIGITS_RE = re.compile(r"第\s*\d+\s*[季部]")
 DIGITS_RE = re.compile(r"\d+")
 
-# 解说、预告、花絮是独立视频，不是原片，不能拿去和 TMDB 正片匹配
-NON_WORK_TITLE_PATTERN = (
-    r"影视解说|电影解说|预告片|花絮|速看|混剪|"
-    r"[【\[\(（]解说[】\]\)）]|解说\s*$"
-)
+# 解说、预告、花絮是独立视频，不是原片，不能拿去和 TMDB 正片匹配。
+# 模式集中定义在 constants：聚合器选组标题时用同一套口径。
 NON_WORK_TITLE_RE = re.compile(NON_WORK_TITLE_PATTERN)
 
 

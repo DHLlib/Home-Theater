@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Any, Iterable
@@ -15,6 +16,7 @@ from sqlalchemy import bindparam, delete, desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.constants import NON_WORK_TITLE_PATTERN
 from app.db import engine
 from app.services.catalog.category_links import backfill_video_categories
 from app.services.catalog.video_category_projection import (
@@ -87,6 +89,30 @@ def normalize_title(title: str) -> str:
     return result
 
 
+NON_WORK_TITLE_RE = re.compile(NON_WORK_TITLE_PATTERN)
+
+
+def _is_non_work_title(title: str) -> bool:
+    """解说 / 预告 / 花絮这类不是作品本体的标题。"""
+    return bool(NON_WORK_TITLE_RE.search(title or ""))
+
+
+def _title_rank(title: str, count: int) -> tuple[int, int, int, str]:
+    """选组标题的排序键：先排除非本体标题，再按出现次数、长度、字典序。
+
+    必须与重建 SQL 里 ``title_pick`` 的 ``ORDER BY`` 保持一致，
+    否则全量重建与增量聚合会给出不同的组标题。
+    """
+    return (1 if _is_non_work_title(title) else 0, -count, len(title), title)
+
+
+def pick_group_title(titles: Counter) -> str:
+    """从一组内各标题的出现次数里选出代表标题（空输入返回空串）。"""
+    if not titles:
+        return ""
+    return min(titles.items(), key=lambda kv: _title_rank(kv[0], kv[1]))[0]
+
+
 def aggregate_lists(per_source: Iterable[Iterable[dict[str, Any]]]) -> list[dict[str, Any]]:
     """把多个来源的列表合并去重。
 
@@ -136,11 +162,14 @@ def _aggregate_records(
     bucket: dict[tuple[str, int | None], dict[str, Any]] = {}
     latest_update: dict[tuple[str, int | None], str] = {}
     year_counter: dict[str, Counter] = {}
+    # 组标题要等一组收齐了再选：先到先得会让「解说版」顶掉片名，且依赖行序。
+    title_counter: dict[tuple[str, int | None], Counter] = {}
 
     for r in records:
         norm = normalize_title(r.title)
         year = r.year
         key = (norm, year)
+        title_counter.setdefault(key, Counter())[r.title or ""] += 1
         if key not in bucket:
             bucket[key] = {
                 "title": r.title,
@@ -198,9 +227,13 @@ def _aggregate_records(
                 if not bucket[new_key]["poster_url"] and item["poster_url"]:
                     bucket[new_key]["poster_url"] = item["poster_url"]
             bucket[new_key]["sources"].extend(item["sources"])
+            title_counter.setdefault(new_key, Counter()).update(title_counter.pop(key))
         else:
             bucket[key] = item
             latest_update[key] = lu
+
+    for key, item in bucket.items():
+        item["title"] = pick_group_title(title_counter[key])
 
     sorted_items = sorted(
         bucket.items(),
@@ -560,15 +593,38 @@ async def _rebuild_aggregated_tables_pg(
             FROM norm n
             LEFT JOIN best_year byw ON byw.norm_title = n.norm_title
         ),
-        combined AS (
+        title_stats AS (
+            -- 同一组里可能同时有「片名」和「片名【影视解说】」等标题变体。
+            -- 先把 (norm_title, year, title) 收成一层，再在外层按组选出代表标题：
+            -- 解说/预告这类本体外的标题排最后，避免 2 个解说源把 18 个正片源的
+            -- 片名顶掉（历史行为是 MAX(title)，字典序上「片名【影视解说】」恒大于
+            -- 「片名」，解说版必然胜出）。
             SELECT
-                MAX(title) AS title,
-                year,
-                MAX(poster_url) AS poster_url,
                 norm_title,
+                year,
+                title,
+                COUNT(*) AS freq,
+                MAX(poster_url) AS poster_url,
                 MAX(source_updated_at) AS latest_updated_at,
-                COUNT(*) AS source_count
+                (title ~ :non_work_title_re) AS non_work
             FROM merged
+            GROUP BY norm_title, year, title
+        ),
+        combined AS (
+            -- 单趟完成：再 join 回 merged 会让 year 的 NULL 比较退化成嵌套循环
+            -- （IS NOT DISTINCT FROM 不是 hashjoinable，实测 20 分钟只写 1MB）。
+            -- ORDER BY 与 Python 侧 pick_group_title / _title_rank 同一口径。
+            SELECT
+                (array_agg(
+                    title
+                    ORDER BY non_work, freq DESC, length(title), title
+                ))[1] AS title,
+                year,
+                norm_title,
+                MAX(poster_url) AS poster_url,
+                MAX(latest_updated_at) AS latest_updated_at,
+                SUM(freq) AS source_count
+            FROM title_stats
             GROUP BY norm_title, year
         )
         SELECT
@@ -592,7 +648,10 @@ async def _rebuild_aggregated_tables_pg(
     # 清空、视频、来源必须在同一个事务内：中途失败或进程重启会整体回滚，
     # 旧聚合数据继续对读请求可见，不会留下“有视频、无来源”的孤儿行。
     try:
-        await db.execute(sql_videos, {"cached_at": now})
+        await db.execute(
+            sql_videos,
+            {"cached_at": now, "non_work_title_re": NON_WORK_TITLE_PATTERN},
+        )
         # 同事务内 sources 依赖刚插入的视频行；SET LOCAL 在提交前始终有效。
         await db.execute(sql_sources)
         if commit:
