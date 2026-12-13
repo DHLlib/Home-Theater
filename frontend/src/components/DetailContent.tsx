@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { getDownloadRoot } from "../api/settings";
 import { createDownloadBatch } from "../api/downloads";
 import { getEpisodes } from "../api/play";
-import { getVideoMeta } from "../api/discovery";
+import { getWorkMeta } from "../api/discovery";
 import { useDetailQuery } from "../hooks/useVideos";
 import { useFavorites } from "../hooks/useFavorites";
 import {
@@ -181,10 +181,11 @@ export default function DetailContent({
   const { data: playSourceResponse } = usePlaySources(item.title, item.year);
   const { data: playbackFeatures } = usePlaybackFeatures();
   const { data: externalMeta } = useQuery({
-    queryKey: ["video-meta", item.id],
-    queryFn: () => getVideoMeta(item.id as number),
-    enabled: item.id != null,
+    // 用标题+年份做 key：聚合行 id 会随增量刷新变化，缓存的旧 id 会 404
+    queryKey: ["video-meta", item.title, item.year ?? null],
+    queryFn: () => getWorkMeta(item.title, item.year),
     staleTime: 10 * 60 * 1000,
+    retry: false,
   });
   const localIntro = detail[0]?.intro ? cleanIntro(detail[0].intro) : "";
   const externalIntro = externalMeta?.intro?.trim() ?? "";

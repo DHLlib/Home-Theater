@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   getDetail: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
-  getVideoMeta: vi.fn(),
+  getWorkMeta: vi.fn(),
 }));
 
 vi.mock("../../hooks/useVideos", async (importOriginal) => {
@@ -33,7 +33,7 @@ vi.mock("../../api/videos", () => ({
 vi.mock("../../api/settings", () => ({ getDownloadRoot: vi.fn() }));
 vi.mock("../../api/downloads", () => ({ createDownloadBatch: vi.fn() }));
 vi.mock("../../api/play", () => ({ getEpisodes: vi.fn() }));
-vi.mock("../../api/discovery", () => ({ getVideoMeta: mocks.getVideoMeta }));
+vi.mock("../../api/discovery", () => ({ getWorkMeta: mocks.getWorkMeta }));
 
 vi.mock("../../hooks/usePlaybackFeatures", () => ({
   usePlaybackFeatures: () => ({ data: { media_analysis: true } }),
@@ -112,8 +112,8 @@ describe("DetailContent 详情空态与失败态", () => {
     mocks.useDetailQuery.mockReset();
     mocks.refetch.mockReset();
     mocks.getDetail.mockReset();
-    mocks.getVideoMeta.mockReset();
-    mocks.getVideoMeta.mockResolvedValue(null);
+    mocks.getWorkMeta.mockReset();
+    mocks.getWorkMeta.mockResolvedValue(null);
   });
 
   it("请求失败时显示失败文案与重试，并触发 refetch", async () => {
@@ -209,7 +209,7 @@ describe("DetailContent 详情空态与失败态", () => {
     mocks.useDetailQuery.mockReturnValue(
       queryState({ data: { title: item.title, year: null, sources: [] } })
     );
-    mocks.getVideoMeta.mockResolvedValue({
+    mocks.getWorkMeta.mockResolvedValue({
       id: 40242,
       title: item.title,
       year: null,
@@ -248,7 +248,7 @@ describe("DetailContent 详情空态与失败态", () => {
     mocks.useDetailQuery.mockReturnValue(
       queryState({ data: { title: item.title, year: null, sources: [sourceDetail] } })
     );
-    mocks.getVideoMeta.mockResolvedValue({
+    mocks.getWorkMeta.mockResolvedValue({
       id: 40242,
       title: item.title,
       year: null,
@@ -277,7 +277,7 @@ describe("DetailContent 详情空态与失败态", () => {
         },
       })
     );
-    mocks.getVideoMeta.mockResolvedValue({
+    mocks.getWorkMeta.mockResolvedValue({
       id: 40242,
       title: item.title,
       year: null,

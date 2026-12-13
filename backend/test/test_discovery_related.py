@@ -1,5 +1,9 @@
+import httpx
 import pytest
+from fastapi import FastAPI
 
+from app.api.discovery import router as discovery_router
+from app.db import get_db
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
@@ -22,6 +26,44 @@ def _video(title: str, year: int | None, sources: int = 1) -> AggregatedVideoV3:
         source_count=sources,
         poster_url=f"https://img.test/{title}.jpg",
     )
+
+
+def _api_client(db_session) -> httpx.AsyncClient:
+    app = FastAPI()
+    app.include_router(discovery_router, prefix="/api")
+
+    async def override_db():
+        yield db_session
+
+    app.dependency_overrides[get_db] = override_db
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    )
+
+
+async def test_meta_by_title_uses_stable_key(db_session):
+    """详情卡片用标题+年份取元信息：聚合行 id 会随增量刷新变化。"""
+    db_session.add(_video("蝙蝠侠", 2026, sources=3))
+    await db_session.commit()
+
+    async with _api_client(db_session) as client:
+        same_year = await client.get(
+            "/api/discovery/meta", params={"title": "蝙蝠侠", "year": 2026}
+        )
+        assert same_year.status_code == 200
+        assert same_year.json()["title"] == "蝙蝠侠"
+
+        # 资源站年份经常对不上：退一步只按标题取
+        fallback = await client.get(
+            "/api/discovery/meta", params={"title": "蝙蝠侠", "year": 1999}
+        )
+        assert fallback.status_code == 200
+        assert fallback.json()["title"] == "蝙蝠侠"
+
+        missing = await client.get(
+            "/api/discovery/meta", params={"title": "不存在的片名"}
+        )
+        assert missing.status_code == 404
 
 
 def _meta(

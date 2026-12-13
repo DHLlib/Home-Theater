@@ -24,6 +24,7 @@ from app.models import (
     VideoCache,
     VideoMetaExternal,
 )
+from app.services.catalog.aggregator import normalize_title
 from app.services.enrichment.service import work_key
 
 PROVIDER = "tmdb"
@@ -547,6 +548,45 @@ async def meta_for_video(db, video_id: int) -> dict:
     )
     if video is None:
         raise LookupError(video_id)
+    return await _meta_payload(db, video)
+
+
+async def _resolve_video_by_work(db, title: str, year: int | None):
+    """按稳定键（归一化标题 + 年份）找聚合行。
+
+    `aggregated_videos.id` 会随增量刷新和全量重建变化（受影响分组是删旧插新），
+    前端缓存的卡片 id 很容易过期。详情页这类跨请求场景要用标题+年份定位。
+    """
+    norm = normalize_title(title)
+    if not norm:
+        return None
+    base = (
+        select(AggregatedVideoV3)
+        .where(AggregatedVideoV3.norm_title == norm)
+        .options(noload(AggregatedVideoV3.sources_rel))
+        .order_by(AggregatedVideoV3.source_count.desc())
+        .limit(1)
+    )
+    if year is not None:
+        row = (
+            await db.execute(base.where(AggregatedVideoV3.year == year))
+        ).scalar_one_or_none()
+        if row is not None:
+            return row
+    # 资源站年份经常对不上，退一步只按标题取来源最多的那一行
+    return (await db.execute(base)).scalar_one_or_none()
+
+
+async def meta_for_work(db, title: str, year: int | None) -> dict:
+    """按标题 + 年份取作品元信息，供详情卡片使用（不依赖聚合行 id）。"""
+    video = await _resolve_video_by_work(db, title, year)
+    if video is None:
+        raise LookupError(title)
+    return await _meta_payload(db, video)
+
+
+async def _meta_payload(db, video: AggregatedVideoV3) -> dict:
+    video_id = video.id
     key = work_key(video.norm_title, video.year)
     meta = await db.scalar(
         select(VideoMetaExternal).where(

@@ -13,7 +13,8 @@ async function request<T>(
   path: string,
   body?: unknown,
   timeoutMs?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  silent = false
 ): Promise<T> {
   const effectiveTimeout = timeoutMs ?? DEFAULT_TIMEOUT;
   const controller = new AbortController();
@@ -47,7 +48,7 @@ async function request<T>(
             ? data.message
             : data.msg || JSON.stringify(data.detail || data);
       const err = new ApiError(resp.status, detail || `${resp.status} error`);
-      toastError(err.detail);
+      if (!silent) toastError(err.detail);
       throw err;
     }
     return resp.json();
@@ -62,12 +63,14 @@ async function request<T>(
     const isAbort = err instanceof DOMException && err.name === "AbortError";
     const isNetwork = err instanceof TypeError;
     if (isAbort) {
-      if (timedOut) {
+      if (timedOut && !silent) {
         toastError("请求超时，请检查后端服务是否响应");
       }
     } else if (isNetwork) {
-      toastError("无法连接到后端服务，请先启动后端（./start-dev.ps1 或 cd backend && uvicorn ...）");
-    } else {
+      if (!silent) {
+        toastError("无法连接到后端服务，请先启动后端（./start-dev.ps1 或 cd backend && uvicorn ...）");
+      }
+    } else if (!silent) {
       toastError("请求异常，请稍后重试");
     }
     throw err;
@@ -79,6 +82,12 @@ async function request<T>(
 
 export const get = <T>(path: string, timeoutMs?: number, signal?: AbortSignal) =>
   request<T>("GET", path, undefined, timeoutMs, signal);
+/** 附属请求用：失败只返回 None 语义，不弹 toast（例如详情页的 TMDB 补充信息）。 */
+export const getSilent = <T>(
+  path: string,
+  timeoutMs?: number,
+  signal?: AbortSignal
+) => request<T>("GET", path, undefined, timeoutMs, signal, true);
 export const post = <T>(path: string, body?: unknown, timeoutMs?: number) =>
   request<T>("POST", path, body, timeoutMs);
 export const put = <T>(path: string, body?: unknown, timeoutMs?: number) =>
