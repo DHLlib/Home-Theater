@@ -14,7 +14,8 @@ import re
 import time
 from collections import Counter
 
-from sqlalchemy import String, cast, func, or_, select, text
+from sqlalchemy import ARRAY, Text, cast, func, or_, select, text
+from sqlalchemy.orm import noload
 
 from app.constants import TMDB_SKIP_TYPE_KEYWORDS
 from app.models import (
@@ -301,15 +302,6 @@ async def _local_tags_by_video(db, video_ids: list[int]) -> dict[int, list[str]]
     }
 
 
-def _aggregated_work_key():
-    """aggregated_videos 侧反向拼出 work_key，与补全表对齐。"""
-    return func.concat(
-        AggregatedVideoV3.norm_title,
-        chr(31),
-        func.coalesce(cast(AggregatedVideoV3.year, String), ""),
-    )
-
-
 def _clean_people(raw: str | None, limit: int) -> list[str]:
     """资源站的演员/导演串清洗：只保留有中文的名字，过滤占位符和职位词。"""
     if not raw:
@@ -550,7 +542,9 @@ def _seed_payload(
 
 async def meta_for_video(db, video_id: int) -> dict:
     """单部作品的 TMDB 标签 + 资源站本地标签（详情卡片展示用）。"""
-    video = await db.get(AggregatedVideoV3, video_id)
+    video = await db.get(
+        AggregatedVideoV3, video_id, options=[noload(AggregatedVideoV3.sources_rel)]
+    )
     if video is None:
         raise LookupError(video_id)
     key = work_key(video.norm_title, video.year)
@@ -733,49 +727,48 @@ async def _recall_by_people_ids(
 
     同一部作品的国语/粤语/加长版在库里是多个聚合版本，优先按 external_id
     召回，避免它们被演员召回的数量上限挤掉。
+
+    拆成三条各自能走索引的查询再合并：把 external_id / cast_ids / director_ids
+    写成一条 OR 时，规划器只能对 12 万行做并行全表扫描（实测 374ms）；拆开后
+    external_id 走 btree、两个数组条件各走 GIN，合计约 85ms。
     """
-    conditions = ["m.external_id = :seed_external"]
-    params: dict = {
-        "seed_key": seed_key,
-        "seed_external": seed_external_id,
-        "limit": limit,
-    }
-    if cast_ids:
-        conditions.append("m.cast_ids && CAST(:cast_ids AS text[])")
-        params["cast_ids"] = cast_ids
-    if director_ids:
-        conditions.append("m.director_ids && CAST(:director_ids AS text[])")
-        params["director_ids"] = director_ids
-    rows = (
-        await db.execute(
-            text(
-                "SELECT m.work_key FROM video_meta_external m "
-                "WHERE m.provider = 'tmdb' AND m.work_key <> :seed_key "
-                f"AND ({' OR '.join(conditions)}) "
-                "ORDER BY (m.external_id = :seed_external) DESC, "
-                "m.popularity DESC NULLS LAST "
-                "LIMIT :limit"
-            ),
-            params,
-        )
-    ).all()
-    keys = [row[0] for row in rows]
-    if not keys:
-        return []
-    query = [
-        VideoMetaExternal.provider == PROVIDER,
-        VideoMetaExternal.work_key.in_(keys),
-    ]
+    base = [VideoMetaExternal.provider == PROVIDER, VideoMetaExternal.work_key != seed_key]
     if media_type in ("movie", "tv"):
-        query.append(VideoMetaExternal.media_type == media_type)
-    return (
-        await db.execute(
-            select(VideoMetaExternal)
-            .where(*query)
-            .order_by(VideoMetaExternal.popularity.desc().nullslast())
-            .limit(limit)
-        )
-    ).scalars().all()
+        base.append(VideoMetaExternal.media_type == media_type)
+
+    async def _fetch(extra, *, by_popularity: bool) -> list[VideoMetaExternal]:
+        query = select(VideoMetaExternal).where(*base, *extra)
+        if by_popularity:
+            query = query.order_by(VideoMetaExternal.popularity.desc().nullslast())
+        return (await db.execute(query.limit(limit))).scalars().all()
+
+    ordered: dict[str, VideoMetaExternal] = {}
+    if seed_external_id:
+        for row in await _fetch(
+            [VideoMetaExternal.external_id == seed_external_id], by_popularity=False
+        ):
+            ordered.setdefault(row.work_key, row)
+    if cast_ids:
+        for row in await _fetch(
+            [
+                VideoMetaExternal.cast_ids.op("&&")(
+                    cast(list(cast_ids), ARRAY(Text))
+                )
+            ],
+            by_popularity=True,
+        ):
+            ordered.setdefault(row.work_key, row)
+    if director_ids:
+        for row in await _fetch(
+            [
+                VideoMetaExternal.director_ids.op("&&")(
+                    cast(list(director_ids), ARRAY(Text))
+                )
+            ],
+            by_popularity=True,
+        ):
+            ordered.setdefault(row.work_key, row)
+    return list(ordered.values())[:limit]
 
 
 async def _recall_by_people(
@@ -828,7 +821,9 @@ async def _recall_by_people(
 
 async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
     """返回种子作品 + 最多 limit 个相关作品。"""
-    video = await db.get(AggregatedVideoV3, video_id)
+    video = await db.get(
+        AggregatedVideoV3, video_id, options=[noload(AggregatedVideoV3.sources_rel)]
+    )
     if video is None:
         raise LookupError(video_id)
 
@@ -966,16 +961,27 @@ async def related_for_video(db, video_id: int, limit: int = 12) -> dict:
     if not candidates:
         return {"seed": seed, "nodes": []}
 
-    # 提前把候选对应的聚合行取出来：解说/预告这类标题只在聚合表里保留，
-    # 需要按聚合标题过滤，不能只看 TMDB 的规范标题。
+    # 候选对应的聚合行：用 norm_title 索引取，再在 Python 里按 work_key 精确匹配。
+    # 以前是反过来用 concat(...) 拼 work_key 走 IN，但那个写法与表达式索引
+    # ix_agg_work_key_expr 的 ((norm_title || chr(31)) || COALESCE(year::text,''))
+    # 对不上，规划器只能全表扫描 40 万行（实测 700ms，占该接口三分之一）。
     candidate_keys = [candidate.work_key for candidate in candidates]
-    candidate_rows = (
-        await db.execute(
-            select(AggregatedVideoV3).where(
-                _aggregated_work_key().in_(candidate_keys)
+    candidate_key_set = set(candidate_keys)
+    candidate_titles = {key.split("\x1f", 1)[0] for key in candidate_keys}
+    candidate_rows: list[AggregatedVideoV3] = []
+    if candidate_titles:
+        fetched = (
+            await db.execute(
+                select(AggregatedVideoV3)
+                .where(AggregatedVideoV3.norm_title.in_(candidate_titles))
+                # sources_rel 是 lazy="selectin"：不关掉会把上千个候选的全部来源一起
+                # 捞回来（约 9000 个 ORM 对象，实测 +300ms），这里只用标题和年份。
+                .options(noload(AggregatedVideoV3.sources_rel))
             )
-        )
-    ).scalars().all()
+        ).scalars().all()
+        candidate_rows = [
+            row for row in fetched if work_key(row.norm_title, row.year) in candidate_key_set
+        ]
     rows_by_key = {
         work_key(row.norm_title, row.year): row for row in candidate_rows
     }

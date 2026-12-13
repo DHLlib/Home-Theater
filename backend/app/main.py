@@ -589,6 +589,31 @@ async def _ensure_local_tag_columns() -> None:
                 "ON video_meta_external USING gin (director_ids)"
             )
         )
+        # 探索页按 external_id 召回「同一部 TMDB 作品的国语/粤语/加长版」，
+        # 没有这个索引时只能全表扫描（12 万行，约 300ms）。
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_meta_external_id "
+                "ON video_meta_external (provider, external_id)"
+            )
+        )
+        # 探索页按来源聚合标签时会按 (site_id, original_id) 回查 video_cache.tags，
+        # 带上 INCLUDE 才能走 Index Only Scan，省掉上千次随机堆回表。
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_video_cache_site_orig_tags "
+                "ON video_cache (site_id, original_id) INCLUDE (tags)"
+            )
+        )
+        # 同一条聚合查询的另一半：按 video_id 取来源时也用 covering index，
+        # 两边都走 Index Only Scan 后该查询从 208ms 降到 80ms。
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_agg_sources_video_cover "
+                "ON aggregated_sources (aggregated_video_id, site_id, original_id) "
+                "INCLUDE (type_name)"
+            )
+        )
 
 
 @asynccontextmanager
