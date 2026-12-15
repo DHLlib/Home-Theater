@@ -497,9 +497,85 @@ class CleanupRecoveryTitle(Base):
     )
 
 
+class AggregatedDirtyTitle(Base):
+    """聚合待办：写入 video_cache 的任务在同一事务里登记受影响的 norm_title。
+
+    由唯一的聚合 worker 消费；刷新被阻塞/重启时记录仍留在表里，可重放。
+    """
+
+    __tablename__ = "aggregated_dirty_titles"
+
+    norm_title: Mapped[str] = mapped_column(String, primary_key=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, nullable=False
+    )
+
+
+class SiteCrawlState(Base):
+    """每站点一行的抓取进度（替代 AppConfig 里的全局 crawler_state JSON）。"""
+
+    __tablename__ = "site_crawl_states"
+
+    site_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True
+    )
+    status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    last_full_crawl: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    last_incremental: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    last_vod_time: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    categories: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class SiteMaintenanceState(Base):
+    """每站点一行的维护调度计划（健康检测 / 更新检测到期时间）。"""
+
+    __tablename__ = "site_maintenance_states"
+
+    site_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True
+    )
+    next_health_at: Mapped[Optional[float]] = mapped_column(
+        Float, nullable=True, index=True
+    )
+    next_check_at: Mapped[Optional[float]] = mapped_column(
+        Float, nullable=True, index=True
+    )
+    interval: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    miss_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_check_status: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, onupdate=_utcnow, nullable=False
+    )
+
+
+class PendingCrawlSite(Base):
+    """增量抓取持久队列：每站点最多一行，检测到更新就入队。
+
+    worker 用 claimed_at 认领，处理完删除；崩溃遗留超过
+    CRAWLER_QUEUE_CLAIM_STALE_SECONDS 后可被重新认领。
+    """
+
+    __tablename__ = "pending_crawl_sites"
+
+    site_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("sites.id", ondelete="CASCADE"), primary_key=True
+    )
+    enqueued_at: Mapped[datetime] = mapped_column(
+        DateTime, default=_utcnow, nullable=False, index=True
+    )
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    claimed_by: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    not_before: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)
+
+
 class AggregatedVideoV3(Base):
     """聚合视频中间表 v3（替代物化视图，PostgreSQL 下使用）。"""
-
     __tablename__ = "aggregated_videos"
     __table_args__ = (
         Index("ix_aggregated_videos_updated", "latest_updated_at"),

@@ -109,6 +109,33 @@ CATEGORY_PROJECTION_ADVISORY_LOCK = 911_011   # 聚合与分类任务共用的�
 CLEANUP_LOCK_TIMEOUT = 5.0                    # 清理任务等待全局操作锁的上限（秒）
 
 # ------------------------------------------------------------------
+# 后台任务调度：目录级互斥、聚合待办与站点维护状态
+# ------------------------------------------------------------------
+
+# 采集写库互斥（PostgreSQL advisory lock 的 key，与聚合 911_010 / 投影 911_011 错开）
+CATALOG_OPERATION_LOCK_KEY = 911_020          # 独占 lane：全量/补全/清理/删站/过滤清理
+SITE_CRAWL_LOCK_KEY = 911_030                 # 站点级排他（两参数 advisory lock 的第一个 key）
+INCREMENTAL_CATALOG_LOCK_TIMEOUT = 15.0       # 增量等待共享 lane 的上限（秒）
+
+# 聚合脏标题待办：所有写入方只入队，由唯一 worker 分批增量消费
+AGGREGATION_DIRTY_BATCH_SIZE = 1500           # 单批增量处理的标题数
+AGGREGATION_DIRTY_MARK_BATCH_SIZE = 2000      # 单条 INSERT 登记的标题数（避免超参数上限）
+AGGREGATION_WORKER_POLL_SECONDS = 30.0        # 无待办时的兜底轮询间隔（秒）
+AGGREGATION_WORKER_RETRY_SECONDS = 10.0       # 刷新被阻塞/失败后的重试间隔（秒）
+
+# 站点维护调度：给 next_health_at/next_check_at 加随机量，避免全站同刻到期
+PROBE_JITTER_SECONDS = 30.0
+CHECK_JITTER_SECONDS = 30.0
+
+# 增量抓取持久队列：多 worker、按站点排他、FIFO 轮转
+CRAWLER_INCREMENTAL_WORKERS = 2
+CRAWLER_QUEUE_CLAIM_STALE_SECONDS = 30 * 60   # 认领后超时视为崩溃遗留，可重新认领
+CRAWLER_QUEUE_RETRY_SECONDS = 60.0            # 等待 lane/异常后重新可认领的延迟
+CRAWLER_QUEUE_POLL_SECONDS = 10.0             # 队列为空的等待间隔（秒）
+CRAWLER_CHANNEL_POOL_LIMITS = {"crawl": 6, "probe": 2, "interactive": 5}
+INGEST_PURGE_LOCK_TIMEOUT = 2.0               # 采集过滤清理等待独占 lane 的上限（秒）
+
+# ------------------------------------------------------------------
 # 播放质量反馈与来源推荐
 # ------------------------------------------------------------------
 

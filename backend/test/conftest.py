@@ -17,8 +17,9 @@ TEST_DATABASE_URL = os.environ.get(
 engine = create_async_engine(
     TEST_DATABASE_URL,
     echo=False,
-    pool_size=2,
-    max_overflow=0,
+    # 操作锁/聚合 advisory lock 会额外占一个连接；给测试留出余量
+    pool_size=6,
+    max_overflow=2,
     pool_pre_ping=True,
 )
 
@@ -66,6 +67,8 @@ def _isolate_maintenance_dependencies(monkeypatch):
     from app.api.videos import common as videos_common
     from app.services.enrichment import service as enrichment_service
     from app.services.operations import scheduler
+    from app.services.catalog import aggregator as aggregator_module
+    from app.services.operations import catalog_lock
     from app.services.sites import site_deleter
     from app.services.operations.maintenance import maintenance_coordinator
     from app.services.shared.notify_sender import notify_sender
@@ -83,6 +86,9 @@ def _isolate_maintenance_dependencies(monkeypatch):
         pending_hidden_refresh.cancel()
     videos_common._hidden_refresh_task = None
     monkeypatch.setattr(maintenance_coordinator, "_db_factory", async_session_factory)
+    # 聚合/互斥锁的 advisory lock 连到测试库，不能锁到开发库
+    monkeypatch.setattr(aggregator_module, "engine", engine)
+    monkeypatch.setattr(catalog_lock, "engine", engine)
 
     async def _discard_event(channel, event):
         return None
