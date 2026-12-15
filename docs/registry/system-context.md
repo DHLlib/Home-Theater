@@ -194,7 +194,11 @@
 | SiteProbeLog | `site_probe_logs` | 手动/自动探测记录；手动探测不触发自动禁用计数 |
 | MaintenanceJob | `maintenance_jobs` | UUID 字符串 PK；`kind/state/created_at` 索引；站点删除后保留历史 |
 | CleanupCandidate | `cleanup_candidates` | `(site_id, original_id)` PK；记录连续缺失轮次，两轮确认后才删除 |
-| AppConfig | `app_config` | `key` PK；含 `cleanup_cursor:<site_id>`、`stream_accel_enabled`、`stream_accel_level`、`ad_filter_enabled`、`fill_videolist_status`（旧补全接口快照）、`site_maintenance_schedule`（站点健康/更新调度状态）、`manual_category_reset_v1`（历史分类映射清空标记）、`system_categories_seeded`（出厂分类播种标记） |
+| AggregatedDirtyTitle | `aggregated_dirty_titles` | `norm_title` PK；写入 `video_cache` 的同事务登记，唯一聚合 worker 分批消费 |
+| SiteCrawlState | `site_crawl_states` | `site_id` PK；每站点抓取进度（`last_vod_time` + 分类状态 JSON），取代旧 `crawler_state` 全局 JSON |
+| SiteMaintenanceState | `site_maintenance_states` | `site_id` PK；`next_health_at`/`next_check_at` 索引，维护调度每站点一行 |
+| PendingCrawlSite | `pending_crawl_sites` | `site_id` PK；增量抓取持久队列（claimed_at/not_before/attempts） |
+| AppConfig | `app_config` | `key` PK；含 `cleanup_cursor:<site_id>`、`stream_accel_enabled`、`stream_accel_level`、`ad_filter_enabled`、`fill_videolist_status`（旧补全接口快照）、`ingest_filter_rules`（采集过滤规则）、`manual_category_reset_v1`（历史分类映射清空标记）、`system_categories_seeded`（出厂分类播种标记）；`crawler_state`/`site_maintenance_schedule` 已迁移到分表，启动时自动删除旧 key |
 
 ---
 

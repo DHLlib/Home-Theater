@@ -63,39 +63,40 @@ COMMIT
 
 - 视频批次和来源批次不再中途 `commit`。
 - 失败调用 `rollback`，受影响标题恢复旧数据。
-- 受影响标题超过阈值时仍降级为全量重建；全量重建本身也是原子的。
+- 正常写入不按「受影响标题超过阈值就降级」处理：所有受影响的 `norm_title` 先查进
+  `aggregated_dirty_titles`，由唯一聚合 worker 按 `AGGREGATION_DIRTY_BATCH_SIZE`
+  分批调用增量更新；全量重建只保留给空表自愈/脚本/显式调用，本身也是原子的。
 
 ## 4. 清理恢复标记
 
 ### 4.1 写入
 
-清理任务确认删除一批 `video_cache` 时，在**同一个数据库事务**内：
+清理任务确认删除一批 `video_cache` 时，在**同一个数据库事务**内登记聚合待办：
 
 ```text
 DELETE video_cache（确认失效的 id）
-INSERT INTO cleanup_recovery_titles (norm_title)
+INSERT INTO aggregated_dirty_titles (norm_title, updated_at)
   ON CONFLICT (norm_title) DO UPDATE updated_at
 COMMIT（由清理批次统一提交）
 ```
 
-如果进程在提交前退出，缓存删除和标记一起回滚；提交后退出，标记保留。
+如果进程在提交前退出，缓存删除和待办一起回滚；提交后退出，待办保留可重放。
+`cleanup_recovery_titles` 只作为升级前遗留标记，启动时搬入待办表后删除。
 
 ### 4.2 启动恢复
 
-启动后台任务按顺序执行：
+启动后台任务按顺序执行（聚合 worker 在后台持续消费待办）：
 
 ```text
 聚合表为空？
   是 → 全量重建
-  否 → 读取 cleanup_recovery_titles
-       → refresh_aggregated_view(affected_norm_titles)
-       → 成功：删除标记
-       → 跳过/失败：标记保留，下次启动再试
+  否 → 旧 cleanup_recovery_titles 迁入 aggregated_dirty_titles 并删除旧标记
+       → 聚合 worker 按批消费（刷新被阻塞/失败时待办保留，稍后重试）
 ```
 
 ### 4.3 清理正常结束
 
-清理最后一次聚合刷新成功后删除对应标记；刷新被全局锁跳过或异常时保留标记。重复执行是幂等的。
+清理本身不再在结束时刷新聚合；受影响标题由聚合 worker 异步消费，删行与登记待办同事务。
 
 ## 5. 孤儿来源修复
 
