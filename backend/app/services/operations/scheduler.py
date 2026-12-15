@@ -9,7 +9,7 @@
 - 网络/解析失败记 last_check_status='error' 并按基础间隔重试，
   绝不按 unchanged 进入 miss 退避。
 - next_health_at/next_check_at/last_check_status 持久化到
-  AppConfig key='site_maintenance_schedule'（每 tick 一次批量写），重启后恢复。
+  site_maintenance_states（每站点一行，按到期时间查询），重启后恢复。
 - 增量刮削与每日补全都通过 maintenance 协调器提交（trigger=scheduled/startup），
   不再使用内存 fire-and-forget。
 """
@@ -18,22 +18,39 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as insert_cls
 
 from app.config import settings
 from app.constants import (
     BATCH_PROBE_CONCURRENCY,
     BATCH_PROBE_TIMEOUT,
     CHANNEL_PRIORITY_SCHEDULED,
+    CHECK_JITTER_SECONDS,
     CRAWLER_FILL_VIDEOLIST_HOUR,
     CRAWLER_FILL_VIDEOLIST_MINUTE,
+    CRAWLER_INCREMENTAL_WORKERS,
+    CRAWLER_QUEUE_CLAIM_STALE_SECONDS,
+    CRAWLER_QUEUE_POLL_SECONDS,
+    CRAWLER_QUEUE_RETRY_SECONDS,
+    PROBE_JITTER_SECONDS,
 )
 from app.db import async_session_factory
-from app.models import AppConfig, Site, SiteHealthCounter, SiteProbeLog, _utcnow
+from app.models import (
+    AppConfig,
+    PendingCrawlSite,
+    Site,
+    SiteHealthCounter,
+    SiteMaintenanceState,
+    SiteProbeLog,
+    _utcnow,
+)
 from app.services.playback import playback_guard
+from app.services.catalog.aggregator import is_operation_in_progress
 from app.services.ingest.crawler import Crawler
 from app.services.sources.health import ProbeResult, probe
 from app.services.operations.channel import get_channel_limiter
@@ -55,21 +72,8 @@ CHECK_LOOP_TICK = 60  # 维护循环 tick（秒）
 
 FILL_STARTUP_DELAY = 60  # 启动后首次计算补全时间前的延迟（秒），避免启动风暴
 
-# AppConfig 中持久化维护调度状态的 key
+# 旧版 AppConfig 中持久化维护调度状态的 key（仅用于一次性迁入新表）
 SCHEDULE_STATE_KEY = "site_maintenance_schedule"
-
-# 站点维护状态：site_id -> {
-#   next_health_at, next_check_at, interval, miss_count,
-#   last_check_status(updated/unchanged/error), last_error,
-# }
-_maint_state: dict[int, dict] = {}
-# 兼容旧名：历史上外部以 _check_state 引用更新检测状态
-_check_state = _maint_state
-
-# 刮削队列：检测到更新后推入，由独立 worker 消费
-_crawl_queue: asyncio.Queue[int] = asyncio.Queue()
-# 已入队的站点集合：排队期间同一站点不重复入队
-_crawl_queued: set[int] = set()
 
 # 全局 crawler 实例（供外部查询状态）
 crawler: Crawler | None = None
@@ -149,11 +153,15 @@ async def _master_loop() -> None:
         logger.exception("启动全量刮削任务提交失败")
 
     maintenance_task = asyncio.create_task(_site_maintenance_loop())
-    worker_task = asyncio.create_task(_crawl_worker_loop())
+    await _reset_stale_crawl_claims()
+    worker_tasks = [
+        asyncio.create_task(_crawl_worker_loop(index))
+        for index in range(CRAWLER_INCREMENTAL_WORKERS)
+    ]
     fill_task = asyncio.create_task(_fill_videolist_loop())
 
     try:
-        await asyncio.gather(maintenance_task, worker_task, fill_task)
+        await asyncio.gather(maintenance_task, *worker_tasks, fill_task)
     finally:
         if crawler:
             await crawler.stop()
@@ -164,8 +172,7 @@ async def _master_loop() -> None:
 # ------------------------------------------------------------------
 
 async def _site_maintenance_loop() -> None:
-    """站点维护循环：每 tick 检查各站点健康/更新是否到期并统一处理。"""
-    await _load_maintenance_state()
+    """站点维护循环：每 tick 只查找到期的站点并处理。"""
     while True:
         try:
             await _tick_site_maintenance()
@@ -174,75 +181,191 @@ async def _site_maintenance_loop() -> None:
         await asyncio.sleep(CHECK_LOOP_TICK)
 
 
+def _jitter(seconds: float) -> float:
+    return random.uniform(0.0, max(seconds, 0.0))
+
+
+def _state_to_dict(state: SiteMaintenanceState) -> dict:
+    return {
+        "next_health_at": state.next_health_at,
+        "next_check_at": state.next_check_at,
+        "interval": state.interval,
+        "miss_count": state.miss_count or 0,
+        "last_check_status": state.last_check_status,
+        "last_error": state.last_error,
+    }
+
+
+async def _init_missing_maintenance_states(session, now: float) -> None:
+    """给还没有调度状态行的站点建行，到期时间加 jitter，避免全站同刻开跑。"""
+    missing_ids = (
+        await session.execute(
+            select(Site.id)
+            .outerjoin(SiteMaintenanceState, SiteMaintenanceState.site_id == Site.id)
+            .where(SiteMaintenanceState.site_id.is_(None))
+        )
+    ).scalars().all()
+    for site_id in missing_ids:
+        session.add(
+            SiteMaintenanceState(
+                site_id=site_id,
+                next_health_at=now + _jitter(PROBE_JITTER_SECONDS),
+                next_check_at=now + CHECK_FIRST_DELAY + _jitter(CHECK_JITTER_SECONDS),
+                miss_count=0,
+            )
+        )
+    if missing_ids:
+        await session.commit()
+
+
 async def _tick_site_maintenance(force: bool = False) -> None:
-    """单次 tick：对到期的站点执行一次共享探测，分流健康与更新处理。
+    """单次 tick：只查询到期站点做一次共享探测，分流健康与更新处理。
 
     force=True 时无视到期时间，对所有站点执行健康检测（兼容旧 _probe_all_sites）。
     """
-    async with async_session_factory() as session:
-        result = await session.execute(select(Site).order_by(Site.sort))
-        sites = list(result.scalars().all())
-    if not sites:
-        return
-
     now = time.time()
-    due: list[tuple[Site, bool, bool]] = []
-    for site in sites:
-        st = _maint_state.get(site.id) or {}
-        next_health = st.get("next_health_at")
-        health_due = force or next_health is None or now >= next_health
-
-        update_due = False
-        # 禁用站只做健康恢复检测，不做内容更新检查；force 轮只做健康
-        if site.enabled and crawler is not None and not force:
-            next_check = st.get("next_check_at")
-            if next_check is None:
-                # 首次：约 30 秒后开始更新检测
-                _maint_state.setdefault(site.id, {})["next_check_at"] = (
-                    now + CHECK_FIRST_DELAY
+    async with async_session_factory() as session:
+        await _init_missing_maintenance_states(session, now)
+        # 首次更新检测延迟到约 30 秒后，避免建行后下一 tick 立刻抓取
+        if not force:
+            init_rows = (
+                await session.execute(
+                    select(SiteMaintenanceState).where(
+                        SiteMaintenanceState.next_check_at.is_(None)
+                    )
                 )
-            else:
-                update_due = now >= next_check
+            ).scalars().all()
+            for state in init_rows:
+                state.next_check_at = (
+                    now + CHECK_FIRST_DELAY + _jitter(CHECK_JITTER_SECONDS)
+                )
+            if init_rows:
+                await session.commit()
 
-        if health_due or update_due:
-            due.append((site, health_due, update_due))
+        due: dict[int, dict] = {}
+        if force:
+            rows = (
+                await session.execute(
+                    select(Site, SiteMaintenanceState).join(
+                        SiteMaintenanceState,
+                        SiteMaintenanceState.site_id == Site.id,
+                    )
+                )
+            ).all()
+            for site, state in rows:
+                due[site.id] = {
+                    "site": site,
+                    "state": _state_to_dict(state),
+                    "health_due": True,
+                    "update_due": False,
+                }
+        else:
+            health_rows = (
+                await session.execute(
+                    select(Site, SiteMaintenanceState)
+                    .join(
+                        SiteMaintenanceState,
+                        SiteMaintenanceState.site_id == Site.id,
+                    )
+                    .where(
+                        or_(
+                            SiteMaintenanceState.next_health_at.is_(None),
+                            SiteMaintenanceState.next_health_at <= now,
+                        )
+                    )
+                )
+            ).all()
+            for site, state in health_rows:
+                due[site.id] = {
+                    "site": site,
+                    "state": _state_to_dict(state),
+                    "health_due": True,
+                    "update_due": False,
+                }
+            if crawler is not None:
+                update_rows = (
+                    await session.execute(
+                        select(Site, SiteMaintenanceState)
+                        .join(
+                            SiteMaintenanceState,
+                            SiteMaintenanceState.site_id == Site.id,
+                        )
+                        .where(
+                            Site.enabled.is_(True),
+                            SiteMaintenanceState.next_check_at.is_not(None),
+                            SiteMaintenanceState.next_check_at <= now,
+                        )
+                    )
+                ).all()
+                for site, state in update_rows:
+                    existing = due.get(site.id)
+                    if existing is None:
+                        due[site.id] = {
+                            "site": site,
+                            "state": _state_to_dict(state),
+                            "health_due": False,
+                            "update_due": True,
+                        }
+                    else:
+                        existing["update_due"] = True
 
     if not due:
-        await _persist_maintenance_state()
         return
 
     semaphore = asyncio.Semaphore(BATCH_PROBE_CONCURRENCY)
     probe_logs: list[SiteProbeLog] = []
+    state_updates: dict[int, dict] = {}
 
-    async def _run(site: Site, health_due: bool, update_due: bool) -> None:
+    async def _run(item: dict) -> None:
         async with semaphore:
             async with get_channel_limiter().slot(
                 priority=CHANNEL_PRIORITY_SCHEDULED, label="health.probe"
             ):
                 log_entry = await _maintain_one_site(
-                    site, health_due, update_due, now
+                    item["site"],
+                    item["health_due"],
+                    item["update_due"],
+                    now,
+                    item["state"],
                 )
             if log_entry is not None:
                 probe_logs.append(log_entry)
+            state_updates[item["site"].id] = item["state"]
 
     # _maintain_one_site 内部已捕获异常，单站失败不影响其它站点
-    await asyncio.gather(*[_run(s, h, u) for s, h, u in due])
+    await asyncio.gather(*[_run(item) for item in due.values()])
 
-    if probe_logs:
-        async with async_session_factory() as session:
+    async with async_session_factory() as session:
+        for site_id, st in state_updates.items():
+            await session.execute(
+                update(SiteMaintenanceState)
+                .where(SiteMaintenanceState.site_id == site_id)
+                .values(
+                    next_health_at=st.get("next_health_at"),
+                    next_check_at=st.get("next_check_at"),
+                    interval=st.get("interval"),
+                    miss_count=int(st.get("miss_count") or 0),
+                    last_check_status=st.get("last_check_status"),
+                    last_error=(st.get("last_error") or None),
+                    updated_at=_utcnow(),
+                )
+            )
+        if probe_logs:
             session.add_all(probe_logs)
             # 顺带清理过期探测日志，避免无限增长
             cutoff = _utcnow() - timedelta(days=PROBE_LOG_RETENTION_DAYS)
             await session.execute(
                 delete(SiteProbeLog).where(SiteProbeLog.created_at < cutoff)
             )
-            await session.commit()
-
-    await _persist_maintenance_state()
+        await session.commit()
 
 
 async def _maintain_one_site(
-    site: Site, health_due: bool, update_due: bool, now: float
+    site: Site,
+    health_due: bool,
+    update_due: bool,
+    now: float,
+    state: dict,
 ) -> SiteProbeLog | None:
     """单个站点的维护轮：一次探测，按到期情况分流健康与更新处理。"""
     try:
@@ -273,28 +396,32 @@ async def _maintain_one_site(
             await _on_probe_success(site.id, site.name)
         else:
             await _on_probe_failure(site.id, site.name, pr.error or "探测失败")
-        _maint_state.setdefault(site.id, {})["next_health_at"] = now + PROBE_INTERVAL
+        state["next_health_at"] = (
+            now + PROBE_INTERVAL + _jitter(PROBE_JITTER_SECONDS)
+        )
 
     if update_due:
-        await _process_update_check(site, pr, now)
+        await _process_update_check(site, pr, now, state)
 
     return log_entry
 
 
-async def _process_update_check(site: Site, pr: ProbeResult, now: float) -> None:
+async def _process_update_check(
+    site: Site, pr: ProbeResult, now: float, st: dict
+) -> None:
     """更新检测：复用探测拿到的第一页 items，不再发第二次请求。
 
     last_check_status 明确区分 updated/unchanged/error；
     网络失败按基础间隔重试，绝不进入 miss 退避。
     """
-    st = _maint_state.setdefault(site.id, {})
-
     def _retry_later(error: str) -> None:
-        st["next_check_at"] = now + CHECK_BASE_INTERVAL
+        st["next_check_at"] = (
+            now + CHECK_BASE_INTERVAL + _jitter(CHECK_JITTER_SECONDS)
+        )
         st["interval"] = CHECK_BASE_INTERVAL
         st["miss_count"] = 0
         st["last_check_status"] = "error"
-        st["last_error"] = error
+        st["last_error"] = (error or "")[:300]
 
     if not pr.ok:
         _retry_later(pr.error or "探测失败")
@@ -309,24 +436,24 @@ async def _process_update_check(site: Site, pr: ProbeResult, now: float) -> None
         return
 
     if has_update:
-        st["next_check_at"] = now + CHECK_BASE_INTERVAL
+        st["next_check_at"] = (
+            now + CHECK_BASE_INTERVAL + _jitter(CHECK_JITTER_SECONDS)
+        )
         st["interval"] = CHECK_BASE_INTERVAL
         st["miss_count"] = 0
         st["last_check_status"] = "updated"
         st["last_error"] = None
         if await _enqueue_crawl(site.id):
-            logger.info(
-                "站点 %s 检测到有更新，已加入刮削队列 (队列长度=%d)",
-                site.name,
-                _crawl_queue.qsize(),
-            )
+            logger.info("站点 %s 检测到有更新，已加入抓取队列", site.name)
     else:
-        miss_count = int(st.get("miss_count", 0)) + 1
+        miss_count = int(st.get("miss_count") or 0) + 1
         new_interval = min(
             CHECK_BASE_INTERVAL * (CHECK_MISS_BACKOFF**miss_count),
             CHECK_MAX_INTERVAL,
         )
-        st["next_check_at"] = now + new_interval
+        st["next_check_at"] = (
+            now + new_interval + _jitter(CHECK_JITTER_SECONDS)
+        )
         st["interval"] = new_interval
         st["miss_count"] = miss_count
         st["last_check_status"] = "unchanged"
@@ -420,117 +547,216 @@ async def _on_probe_failure(site_id: int, site_name: str, error: str) -> None:
 
 
 # ------------------------------------------------------------------
-# 维护状态持久化（AppConfig，每 tick 一次批量写）
+# 维护状态：每站点一行（site_maintenance_states），一次性迁移旧 JSON
 # ------------------------------------------------------------------
 
-async def _persist_maintenance_state() -> None:
-    """把 _maint_state 批量写入 AppConfig，重启后可恢复检测计划。"""
-    payload = {
-        "sites": {
-            str(site_id): {
-                "next_health_at": st.get("next_health_at"),
-                "next_check_at": st.get("next_check_at"),
-                "interval": st.get("interval"),
-                "miss_count": st.get("miss_count", 0),
-                "last_check_status": st.get("last_check_status"),
-                "last_error": st.get("last_error"),
-            }
-            for site_id, st in _maint_state.items()
-        }
-    }
-    try:
-        async with async_session_factory() as session:
-            row = await session.get(AppConfig, SCHEDULE_STATE_KEY)
-            if row is None:
-                session.add(
-                    AppConfig(key=SCHEDULE_STATE_KEY, value=json.dumps(payload))
-                )
-            else:
-                row.value = json.dumps(payload)
-            await session.commit()
-    except Exception:
-        logger.exception("持久化站点维护状态失败")
-
-
-async def _load_maintenance_state() -> None:
-    """启动时恢复各站点的 next_health_at/next_check_at/last_check_status。"""
-    try:
-        async with async_session_factory() as session:
-            row = await session.get(AppConfig, SCHEDULE_STATE_KEY)
-        if not row:
-            return
-        payload = json.loads(row.value)
-        loaded = 0
-        for site_id_str, st in (payload.get("sites") or {}).items():
+async def migrate_legacy_schedule_state(db_factory=None) -> int:
+    """把旧 AppConfig.site_maintenance_schedule 迁成每站点一行并删除旧 key。"""
+    factory = db_factory or async_session_factory
+    async with factory() as session:
+        row = await session.get(AppConfig, SCHEDULE_STATE_KEY)
+        if row is None or not row.value:
+            return 0
+        try:
+            payload = json.loads(row.value)
+        except (TypeError, ValueError):
+            logger.warning("site_maintenance_schedule 不是合法 JSON，跳过迁移")
+            return 0
+        existing_site_ids = set(
+            (await session.execute(select(Site.id))).scalars().all()
+        )
+        migrated = 0
+        for site_key, st in (payload.get("sites") or {}).items():
             try:
-                site_id = int(site_id_str)
+                site_id = int(site_key)
             except (TypeError, ValueError):
                 continue
-            _maint_state[site_id] = {
-                "next_health_at": st.get("next_health_at"),
-                "next_check_at": st.get("next_check_at"),
-                "interval": st.get("interval"),
-                "miss_count": st.get("miss_count", 0),
-                "last_check_status": st.get("last_check_status"),
-                "last_error": st.get("last_error"),
-            }
-            loaded += 1
-        if loaded:
-            logger.info("恢复 %d 个站点的维护调度状态", loaded)
-    except Exception:
-        logger.exception("恢复站点维护状态失败")
+            if site_id not in existing_site_ids or not isinstance(st, dict):
+                continue
+            if await session.get(SiteMaintenanceState, site_id) is not None:
+                continue
+            session.add(
+                SiteMaintenanceState(
+                    site_id=site_id,
+                    next_health_at=st.get("next_health_at"),
+                    next_check_at=st.get("next_check_at"),
+                    interval=st.get("interval"),
+                    miss_count=int(st.get("miss_count") or 0),
+                    last_check_status=st.get("last_check_status"),
+                    last_error=((st.get("last_error") or "")[:300] or None),
+                )
+            )
+            migrated += 1
+        await session.delete(row)
+        await session.commit()
+    if migrated:
+        logger.info("已迁移 %d 个站点的维护计划到 site_maintenance_states", migrated)
+    return migrated
 
 
 # ------------------------------------------------------------------
-# 刮削 worker：检测到更新后通过协调器做增量刮削
+# 增量抓取持久队列：每站点一行，多 worker 认领、按站点排他
 # ------------------------------------------------------------------
+
+async def _reset_stale_crawl_claims() -> None:
+    """进程启动时清掉上一次进程留下的认领标记（单进程调度）。"""
+    async with async_session_factory() as session:
+        await session.execute(
+            update(PendingCrawlSite).values(
+                claimed_at=None, claimed_by=None, not_before=None
+            )
+        )
+        await session.commit()
+
 
 async def _enqueue_crawl(site_id: int) -> bool:
-    """站点入刮削队列；排队期间同一站点不重复入队。返回是否真正入队。"""
-    if site_id in _crawl_queued:
-        return False
-    _crawl_queued.add(site_id)
-    await _crawl_queue.put(site_id)
-    return True
+    """站点入持久队列；已排队/在跑的站点不重复入队。返回是否新入队。"""
+    async with async_session_factory() as session:
+        stmt = insert_cls(PendingCrawlSite).values(
+            site_id=site_id, enqueued_at=_utcnow()
+        )
+        stmt = stmt.on_conflict_do_nothing(index_elements=["site_id"])
+        result = await session.execute(stmt)
+        await session.commit()
+    return bool(result.rowcount)
 
 
-async def _crawl_worker_loop() -> None:
-    """刮削 worker：从队列消费 site_id，经协调器提交 crawl.incremental 并等待终态。
-
-    单 worker 串行处理，避免并发刮削风暴。
-    """
-    while True:
-        site_id = await _crawl_queue.get()
-        try:
-            _crawl_queued.discard(site_id)
-            if crawler:
-                logger.info(
-                    "刮削 worker 开始处理站点 %s (队列剩余=%d)",
-                    site_id,
-                    _crawl_queue.qsize(),
-                )
-
-                async def _handler(ctx, _site_id: int = site_id) -> dict:
-                    return await crawler.run_incremental(
-                        _site_id,
-                        stop_event=ctx.cancel_event,
-                        progress=ctx.progress,
-                        job_id=ctx.job_id,
+async def _claim_pending_crawl(worker_id: str) -> PendingCrawlSite | None:
+    """认领最早入队且可运行的站点；被别的 worker 锁住的行跳过。"""
+    now = _utcnow()
+    stale = now - timedelta(seconds=CRAWLER_QUEUE_CLAIM_STALE_SECONDS)
+    async with async_session_factory() as session:
+        row = (
+            await session.execute(
+                select(PendingCrawlSite)
+                .where(
+                    or_(
+                        PendingCrawlSite.claimed_at.is_(None),
+                        PendingCrawlSite.claimed_at < stale,
                     )
-
-                job = await maintenance_coordinator.submit(
-                    "crawl.incremental",
-                    _handler,
-                    trigger="scheduled",
-                    site_id=site_id,
                 )
-                await maintenance_coordinator.wait(job["id"])
+                .where(
+                    or_(
+                        PendingCrawlSite.not_before.is_(None),
+                        PendingCrawlSite.not_before <= now,
+                    )
+                )
+                .order_by(PendingCrawlSite.enqueued_at, PendingCrawlSite.site_id)
+                .with_for_update(skip_locked=True)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            await session.rollback()
+            return None
+        row.claimed_at = now
+        row.claimed_by = worker_id
+        row.attempts = (row.attempts or 0) + 1
+        await session.commit()
+        return row
+
+
+async def _release_pending_crawl(
+    site_id: int, *, delay_seconds: float, error: str | None = None
+) -> None:
+    """释放认领并设置下次可运行时间（等待 lane 或异常重试）。"""
+    now = _utcnow()
+    async with async_session_factory() as session:
+        await session.execute(
+            update(PendingCrawlSite)
+            .where(PendingCrawlSite.site_id == site_id)
+            .values(
+                claimed_at=None,
+                claimed_by=None,
+                not_before=now + timedelta(seconds=max(delay_seconds, 0.0)),
+                last_error=(error or "")[:300] or None,
+            )
+        )
+        await session.commit()
+
+
+async def _finish_pending_crawl(site_id: int) -> None:
+    async with async_session_factory() as session:
+        await session.execute(
+            delete(PendingCrawlSite).where(PendingCrawlSite.site_id == site_id)
+        )
+        await session.commit()
+
+
+async def _crawl_worker_loop(worker_index: int) -> None:
+    """刮削 worker：认领站点 → 协调器执行 crawl.incremental → 按终态收尾。
+
+    站点级排他由队列认领 + run_incremental 的站点 advisory lock 保证；
+    多个 worker 只会处理不同站点，队列按入队时间 FIFO 轮转。
+    """
+    worker_id = f"crawl-worker-{worker_index}"
+    while True:
+        # 独占维护任务（全量/补全/清理/删站）持锁期间不认领增量，避免 job 空转重试
+        if is_operation_in_progress() is not None:
+            await asyncio.sleep(CRAWLER_QUEUE_POLL_SECONDS)
+            continue
+        try:
+            claimed = await _claim_pending_crawl(worker_id)
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("刮削 worker 处理站点 %s 异常", site_id)
-        finally:
-            _crawl_queue.task_done()
+            logger.exception("刮削队列认领失败 worker=%s", worker_id)
+            await asyncio.sleep(CRAWLER_QUEUE_POLL_SECONDS)
+            continue
+
+        if claimed is None:
+            await asyncio.sleep(CRAWLER_QUEUE_POLL_SECONDS)
+            continue
+
+        site_id = claimed.site_id
+        try:
+            if crawler is None:
+                await _release_pending_crawl(
+                    site_id,
+                    delay_seconds=CRAWLER_QUEUE_RETRY_SECONDS,
+                    error="刮削器尚未启动",
+                )
+                continue
+            logger.info(
+                "刮削 worker %s 开始处理站点 %s (第 %d 次)",
+                worker_id,
+                site_id,
+                claimed.attempts,
+            )
+
+            async def _handler(ctx, _site_id: int = site_id) -> dict:
+                return await crawler.run_incremental(
+                    _site_id,
+                    stop_event=ctx.cancel_event,
+                    progress=ctx.progress,
+                    job_id=ctx.job_id,
+                )
+
+            job = await maintenance_coordinator.submit(
+                "crawl.incremental", _handler, trigger="scheduled", site_id=site_id
+            )
+            final = await maintenance_coordinator.wait(job["id"])
+            state = (final or {}).get("state")
+            if state == "waiting":
+                await _release_pending_crawl(
+                    site_id,
+                    delay_seconds=CRAWLER_QUEUE_RETRY_SECONDS,
+                    error=(final or {}).get("error"),
+                )
+            elif state == "interrupted":
+                await _release_pending_crawl(site_id, delay_seconds=0.0)
+            else:
+                await _finish_pending_crawl(site_id)
+        except asyncio.CancelledError:
+            await _release_pending_crawl(site_id, delay_seconds=0.0)
+            raise
+        except Exception:
+            logger.exception("刮削 worker %s 处理站点 %s 异常", worker_id, site_id)
+            await _release_pending_crawl(
+                site_id,
+                delay_seconds=CRAWLER_QUEUE_RETRY_SECONDS,
+                error="worker 异常",
+            )
 
 
 # ------------------------------------------------------------------
@@ -611,21 +837,35 @@ def _epoch_to_iso_z(value: float | int | None) -> str | None:
     )
 
 
-def get_schedule_snapshot() -> dict:
+async def get_schedule_snapshot() -> dict:
     """调度快照：健康间隔、下次补全时间、每站下次健康/更新检测时间与状态。"""
+    async with async_session_factory() as session:
+        rows = (await session.execute(select(SiteMaintenanceState))).scalars().all()
+    pending = 0
+    async with async_session_factory() as session:
+        pending = len(
+            (
+                await session.execute(
+                    select(PendingCrawlSite.site_id).where(
+                        PendingCrawlSite.claimed_at.is_(None)
+                    )
+                )
+            ).scalars().all()
+        )
     return {
         "health_interval_seconds": int(PROBE_INTERVAL),
         "fill_next_run_at": _next_fill_run_at()
         .astimezone(timezone.utc)
         .isoformat()
         .replace("+00:00", "Z"),
+        "pending_crawl_count": pending,
         "sites": {
-            str(site_id): {
-                "next_health_at": _epoch_to_iso_z(st.get("next_health_at")),
-                "next_check_at": _epoch_to_iso_z(st.get("next_check_at")),
-                "last_check_status": st.get("last_check_status"),
-                "last_error": st.get("last_error"),
+            str(row.site_id): {
+                "next_health_at": _epoch_to_iso_z(row.next_health_at),
+                "next_check_at": _epoch_to_iso_z(row.next_check_at),
+                "last_check_status": row.last_check_status,
+                "last_error": row.last_error,
             }
-            for site_id, st in _maint_state.items()
+            for row in rows
         },
     }

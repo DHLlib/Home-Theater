@@ -8,7 +8,7 @@ from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
     CleanupCandidate,
-    CleanupRecoveryTitle,
+    AggregatedDirtyTitle,
     Site,
     SiteCategoryLink,
     SiteRemoteCategory,
@@ -374,7 +374,7 @@ async def test_incremental_aggregate_rolls_back_on_source_failure(
     assert len(old_sources) == 1
 
 
-async def test_cleanup_delete_writes_recovery_marker_in_same_batch(db_session):
+async def test_cleanup_delete_writes_dirty_title_in_same_batch(db_session):
     db_session.add(Site(id=1, name="站点", base_url="https://example.com"))
     await db_session.flush()
     db_session.add(
@@ -403,7 +403,7 @@ async def test_cleanup_delete_writes_recovery_marker_in_same_batch(db_session):
     assert confirmed == 1
     assert pending == 0
     assert affected == {"失效视频"}
-    marker = await db_session.get(CleanupRecoveryTitle, "失效视频")
+    marker = await db_session.get(AggregatedDirtyTitle, "失效视频")
     assert marker is not None
     assert await db_session.get(VideoCache, 1) is None
 
@@ -427,3 +427,37 @@ async def test_stale_source_audit_only_reports(db_session):
         )
     ).scalars().all()
     assert len(remaining) == 1
+
+
+async def test_refresh_large_affected_set_stays_incremental(db_session, monkeypatch):
+    """受影响标题超过旧阈值 10000 时不再降级为全量重建。"""
+    import app.services.catalog.aggregator as agg
+    from contextlib import asynccontextmanager
+
+    calls: dict[str, int] = {}
+
+    async def fake_incremental(db, titles):
+        calls["incremental"] = len(titles)
+        return True
+
+    async def fake_rebuild(db):
+        calls["rebuild"] = calls.get("rebuild", 0) + 1
+        return True
+
+    async def fake_recommended(db):
+        return True
+
+    @asynccontextmanager
+    async def guard():
+        yield True
+
+    monkeypatch.setattr(agg, "incrementally_update_aggregated_tables", fake_incremental)
+    monkeypatch.setattr(agg, "rebuild_aggregated_tables", fake_rebuild)
+    monkeypatch.setattr(agg, "rebuild_recommended_videos", fake_recommended)
+    monkeypatch.setattr(agg, "_aggregated_advisory_guard", guard)
+
+    titles = {f"t{i}" for i in range(10001)}
+    ok = await agg.refresh_aggregated_view(db_session, affected_norm_titles=titles)
+
+    assert ok is True
+    assert calls == {"incremental": 10001}

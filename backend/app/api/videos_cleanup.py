@@ -13,15 +13,19 @@ from app.db import async_session_factory
 from app.models import (
     AppConfig,
     CleanupCandidate,
-    CleanupRecoveryTitle,
     Site,
     VideoCache,
     _utcnow,
 )
 from app.services.catalog.aggregator import (
-    acquire_operation_lock,
     is_operation_in_progress,
-    refresh_aggregated_view,
+)
+from app.services.catalog.aggregation_queue import (
+    mark_dirty_titles,
+    notify_aggregation_dirty,
+)
+from app.services.operations.catalog_lock import (
+    acquire_operation_lock,
     release_operation_lock,
 )
 from app.services.catalog.cache_events import invalidate_category_caches
@@ -380,21 +384,8 @@ async def _apply_missing(
             )
         )
         if affected:
-            # 与上面的缓存删除同一事务：崩溃后启动时仍能知道要刷新哪些标题。
-            marker_now = _utcnow()
-            await db.execute(
-                insert_cls(CleanupRecoveryTitle)
-                .values(
-                    [
-                        {"norm_title": title, "updated_at": marker_now}
-                        for title in affected
-                    ]
-                )
-                .on_conflict_do_update(
-                    index_elements=[CleanupRecoveryTitle.norm_title],
-                    set_={"updated_at": marker_now},
-                )
-            )
+            # 与上面的缓存删除同一事务：崩溃后聚合待办仍能重放。
+            await mark_dirty_titles(db, affected)
 
     return len(confirmed), pending, affected
 
@@ -495,6 +486,8 @@ async def _cleanup_one_site(
                 cursor = next_cursor
                 await _set_cleanup_cursor(db, site_id, cursor)
                 await db.commit()
+                if site_affected:
+                    notify_aggregation_dirty()
 
                 _CLEANUP_STATE["deleted"] += confirmed
                 _CLEANUP_STATE["pending"] += pending
@@ -597,30 +590,14 @@ async def _cleanup_worker(site_id: int | None, dry_run: bool = False) -> None:
         _CLEANUP_STATE["error"] = str(exc)
     finally:
         if acquired:
-            release_operation_lock(lock_op)
+            await release_operation_lock(lock_op)
         _CLEANUP_STATE["running"] = False
         _CLEANUP_STATE["finished_at"] = time.time()
 
-    # 聚合刷新必须放在操作锁释放之后：锁内 refresh_aggregated_view 检测到
-    # 「全局操作进行中」会直接跳过，清理看似不生效
+    # 受影响标题已在删除事务里登记到聚合待办，这里只唤醒 worker。
     if affected:
+        notify_aggregation_dirty()
         try:
-            async with async_session_factory() as db:
-                refreshed = await refresh_aggregated_view(
-                    db, affected_norm_titles=affected
-                )
-                if refreshed:
-                    await db.execute(
-                        delete(CleanupRecoveryTitle).where(
-                            CleanupRecoveryTitle.norm_title.in_(affected)
-                        )
-                    )
-                    await db.commit()
-                else:
-                    logger.warning(
-                        "cleanup_expired 聚合刷新被跳过，%d 个标题保留恢复标记",
-                        len(affected),
-                    )
-                invalidate_category_caches()
+            invalidate_category_caches()
         except Exception:  # noqa: BLE001
-            logger.exception("cleanup_expired 聚合刷新失败，保留恢复标记")
+            logger.exception("cleanup_expired 清理分类缓存失败")

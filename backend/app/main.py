@@ -651,6 +651,14 @@ async def lifespan(app: FastAPI):
         await migrate_video_cache_norm_title(db)
     await _init_default_categories()
 
+    # 旧版 AppConfig 全局 JSON（crawler_state / site_maintenance_schedule）
+    # 迁成每站点一行，避免每站每次检测都读写整段 JSON。
+    from app.services.ingest.crawler_state import migrate_legacy_crawl_state
+    from app.services.operations.scheduler import migrate_legacy_schedule_state
+
+    await migrate_legacy_crawl_state(async_session_factory)
+    await migrate_legacy_schedule_state(async_session_factory)
+
     # Phase 2: 空表时重建；重放清理恢复标记、补齐孤儿来源，并低频审计陈旧来源
     async def _bootstrap_aggregated_tables():
         try:
@@ -708,6 +716,12 @@ async def lifespan(app: FastAPI):
         await db.commit()
 
     asyncio.create_task(_bootstrap_aggregated_tables())
+    # 聚合待办 worker：唯一的聚合写者，消费 aggregated_dirty_titles。
+    from app.services.catalog.aggregation_queue import run_aggregation_worker
+
+    aggregation_worker_task = asyncio.create_task(
+        run_aggregation_worker(async_session_factory)
+    )
     # 隐藏集合重建全量扫 160 万行来源，不能落在首屏请求里：启动即排到后台。
     from app.api.videos.common import warm_hidden_videos
 
@@ -741,6 +755,7 @@ async def lifespan(app: FastAPI):
     scheduler_task.cancel()
     category_queue_task.cancel()
     loop_lag_task.cancel()
+    aggregation_worker_task.cancel()
     try:
         await worker_task
     except asyncio.CancelledError:
@@ -755,6 +770,10 @@ async def lifespan(app: FastAPI):
         pass
     try:
         await loop_lag_task
+    except asyncio.CancelledError:
+        pass
+    try:
+        await aggregation_worker_task
     except asyncio.CancelledError:
         pass
     # 调度器已停，不会再提交新任务；合作取消在途维护任务并兜底清理

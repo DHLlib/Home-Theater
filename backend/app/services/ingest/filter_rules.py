@@ -133,8 +133,8 @@ async def purge_matching_entries(
 ) -> dict:
     """删掉已经入库的命中条目，返回删除数和受影响的聚合标题。
 
-    只处理一批（默认 5000 行），调用方刷新聚合后可以再次调用，避免一次删除
-    把增量聚合推到「全量重建」的阈值上。
+    只处理一批（默认 5000 行），删除与聚合待办写在同一事务，由聚合 worker
+    分批重算；调用方可以再次调用删除下一批。
     """
     if not rules.enabled or not rules.keywords:
         return {"deleted": 0, "titles": [], "truncated": False}
@@ -158,6 +158,9 @@ async def purge_matching_entries(
     ids = [row[0] for row in rows]
     titles = {row[1] or row[2] for row in rows if (row[1] or row[2])}
     await db.execute(delete(VideoCache).where(VideoCache.id.in_(ids)))
+    from app.services.catalog.aggregation_queue import mark_dirty_titles
+
+    await mark_dirty_titles(db, titles)
     await db.commit()
     logger.info("采集过滤清理: %d 条视频缓存，%d 个聚合标题", len(ids), len(titles))
     return {

@@ -30,7 +30,10 @@ from app.models import (
     _utcnow,
 )
 from app.schemas import BatchAddItem, BatchCheckItem, FillVideolistRequest, ProbeSitesBatchRequest
-from app.services.catalog.aggregator import acquire_operation_lock, release_operation_lock
+from app.services.operations.catalog_lock import (
+    acquire_operation_lock,
+    release_operation_lock,
+)
 from app.services.ingest.crawler import Crawler
 from app.services.ingest.fill_status import fill_status_tracker
 from app.services.sources.health import ProbeResult
@@ -247,7 +250,7 @@ async def test_run_full_crawl_lock_held_returns_waiting(
         assert result["state"] == "waiting"
         assert "site_delete" in (result["error"] or "")
     finally:
-        release_operation_lock("site_delete")
+        await release_operation_lock("site_delete")
 
 
 async def test_run_bootstrap_does_not_require_global_lock(
@@ -261,7 +264,7 @@ async def test_run_bootstrap_does_not_require_global_lock(
     try:
         result = await crawler.run_bootstrap([1], job_id="job-bootstrap-test")
     finally:
-        release_operation_lock("site_delete")
+        await release_operation_lock("site_delete")
     assert result["state"] == "done"
     assert result["progress_total"] == 1
     assert result["details"]["sites"] == [
@@ -342,6 +345,8 @@ async def test_check_list_items_compares_last_vod_time(db_session):
     crawler = Crawler(async_session_factory)
     crawler._running = True
     site = Site(id=1, name="s", base_url="http://s.test", enabled=True)
+    db_session.add(site)
+    await db_session.commit()
 
     # 空结果 → 无更新
     assert await crawler.check_list_items(site, []) is False
@@ -349,8 +354,8 @@ async def test_check_list_items_compares_last_vod_time(db_session):
     assert await crawler.check_list_items(site, [_list_item("1")]) is True
 
     # 历史 last_vod_time 更新 → 无更新；更旧 → 有更新
-    await crawler._save_state(
-        {"sites": {"1": {"last_vod_time": "2024-06-01 00:00:00"}}}
+    await crawler._save_site_state(
+        1, {"last_vod_time": "2024-06-01 00:00:00"}
     )
     assert await crawler.check_list_items(site, [_list_item("1")]) is False
     newer = _list_item("2")
@@ -408,7 +413,7 @@ async def test_run_fill_job_global_lock_returns_waiting(
         assert "site_delete" in (result["error"] or "")
         assert crawler._fill_active is False
     finally:
-        release_operation_lock("site_delete")
+        await release_operation_lock("site_delete")
 
 
 async def test_run_fill_job_busy_returns_skipped(db_session, fake_crawler_client):

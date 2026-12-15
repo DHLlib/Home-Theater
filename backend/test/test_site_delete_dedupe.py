@@ -11,7 +11,10 @@ from sqlalchemy import select
 from app.models import Site, VideoCache, _utcnow
 from app.schemas import BatchAddItem, BatchCheckItem, SiteCreate
 from app.services.sites import site_deleter
-from app.services.catalog.aggregator import acquire_operation_lock, release_operation_lock
+from app.services.operations.catalog_lock import (
+    acquire_operation_lock,
+    release_operation_lock,
+)
 from app.services.sites.site_urls import site_name_key, site_url_key
 
 from conftest import async_session_factory
@@ -277,7 +280,7 @@ async def test_empty_site_delete_skips_global_lock(db_session, progress_events):
     try:
         await site_deleter.delete_site_background(site.id, site.name)
     finally:
-        release_operation_lock("crawl.full")
+        await release_operation_lock("crawl.full")
 
     assert (await db_session.execute(select(Site).where(Site.id == site.id))).scalar_one_or_none() is None
     assert progress_events[-1][1] == "completed"
@@ -297,7 +300,7 @@ async def test_site_with_data_waits_then_fails_when_lock_busy(
         waiting = [e for e in progress_events if "等待其他任务结束" in e[3]]
         assert waiting and "crawl.full" in waiting[0][3]
     finally:
-        release_operation_lock("crawl.full")
+        await release_operation_lock("crawl.full")
 
     # 锁一直没释放：任务失败但站点数据保留，锁没有被误释放
     assert (await db_session.execute(select(Site).where(Site.id == site.id))).scalar_one_or_none() is not None

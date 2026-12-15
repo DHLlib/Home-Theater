@@ -9,7 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
 from app.models import AppConfig
-from app.services.catalog.aggregator import refresh_aggregated_view
+from app.constants import INGEST_PURGE_LOCK_TIMEOUT
+from app.services.catalog.aggregator import is_operation_in_progress
+from app.services.catalog.aggregation_queue import notify_aggregation_dirty
+from app.services.operations.catalog_lock import (
+    acquire_operation_lock,
+    release_operation_lock,
+)
 from app.services.downloads import downloader
 from app.services.ingest.filter_rules import (
     DEFAULT_KEYWORDS,
@@ -230,15 +236,21 @@ async def purge_ingest_filter_api(db: AsyncSession = Depends(get_db)):
     if not rules.enabled or not rules.keywords:
         raise validation_error("过滤规则未启用或没有关键词，没有可清理的条目")
 
-    result = await purge_matching_entries(db, rules)
-    refreshed = False
-    if result["titles"]:
-        refreshed = await refresh_aggregated_view(
-            db, affected_norm_titles=set(result["titles"])
-        )
+    lock_op = "ingest_filter_purge"
+    if not await acquire_operation_lock(lock_op, timeout=INGEST_PURGE_LOCK_TIMEOUT):
+        current_op = is_operation_in_progress() or "其它任务"
+        raise validation_error(f"当前有任务在进行（{current_op}），请稍后再试")
+    try:
+        result = await purge_matching_entries(db, rules)
+    finally:
+        await release_operation_lock(lock_op)
+    if result["deleted"]:
+        notify_aggregation_dirty()
     return {
         "deleted": result["deleted"],
         "titles": len(result["titles"]),
         "truncated": result["truncated"],
-        "refreshed": refreshed,
+        # 聚合刷新由后台 worker 完成，不再阻塞本次请求
+        "refreshed": False,
+        "queued": bool(result["deleted"]),
     }

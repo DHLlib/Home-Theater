@@ -3,10 +3,10 @@
 从 crawler.py 抽出的「非抓取、非业务数据写入」状态职责：
 - 取消信号（stop_event）与可中断等待
 - 单页刮削内存日志（仅保留当天，最多 50 条）
-- AppConfig key="crawler_state" 的刮削进度持久化
+- site_crawl_states 的每站点抓取进度持久化（旧 AppConfig crawler_state 一次性迁移）
 - AppConfig key="crawler_stats" / "crawler_stats_history" 的统计缓存
 
-只写状态类 AppConfig；对 VideoCache 只做统计读取，业务数据写入在
+只写状态类表/AppConfig；对 VideoCache 只做统计读取，业务数据写入在
 crawler_persist.py。
 """
 from __future__ import annotations
@@ -25,6 +25,7 @@ from app.models import (
     AggregatedVideoV3,
     AppConfig,
     Site,
+    SiteCrawlState,
     SiteRemoteCategory,
     VideoCache,
     _utcnow,
@@ -138,6 +139,95 @@ async def save_state(db_factory, key: str, state: dict) -> None:
         )
         await db.execute(stmt)
         await db.commit()
+
+
+async def load_site_state(db_factory, site_id: int) -> dict:
+    """只读取单个站点的抓取进度，避免每次检测都解析全局大 JSON。"""
+    async with db_factory() as db:
+        row = await db.get(SiteCrawlState, site_id)
+        if row is None:
+            return {}
+        return {
+            "status": row.status,
+            "last_full_crawl": row.last_full_crawl,
+            "last_incremental": row.last_incremental,
+            "last_vod_time": row.last_vod_time,
+            "categories": row.categories or {},
+        }
+
+
+async def save_site_state(db_factory, site_id: int, site_state: dict) -> None:
+    """只写当前站点的一行状态（不再回写整张 crawler_state JSON）。"""
+    now = _utcnow()
+    values = {
+        "site_id": site_id,
+        "status": site_state.get("status"),
+        "last_full_crawl": site_state.get("last_full_crawl"),
+        "last_incremental": site_state.get("last_incremental"),
+        "last_vod_time": site_state.get("last_vod_time"),
+        "categories": site_state.get("categories") or {},
+        "updated_at": now,
+    }
+    async with db_factory() as db:
+        stmt = insert_cls(SiteCrawlState).values(**values)
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["site_id"],
+            set_={
+                key: value for key, value in values.items() if key != "site_id"
+            },
+        )
+        await db.execute(stmt)
+        await db.commit()
+
+
+async def migrate_legacy_crawl_state(db_factory) -> int:
+    """把旧版 AppConfig crawler_state（单 JSON）迁成每站点一行，并删除旧 key。"""
+    async with db_factory() as db:
+        row = await db.get(AppConfig, "crawler_state")
+        if row is None or not row.value:
+            return 0
+        try:
+            payload = json.loads(row.value)
+        except (TypeError, ValueError):
+            logger.warning("crawler_state 不是合法 JSON，跳过迁移")
+            return 0
+
+        existing_ids = set(
+            (await db.execute(select(Site.id))).scalars().all()
+        )
+        migrated = 0
+        now = _utcnow()
+        for site_key, state in (payload.get("sites") or {}).items():
+            try:
+                site_id = int(site_key)
+            except (TypeError, ValueError):
+                continue
+            if site_id not in existing_ids or not isinstance(state, dict):
+                continue
+            values = {
+                "site_id": site_id,
+                "status": state.get("status"),
+                "last_full_crawl": state.get("last_full_crawl"),
+                "last_incremental": state.get("last_incremental"),
+                "last_vod_time": state.get("last_vod_time"),
+                "categories": state.get("categories") or {},
+                "updated_at": now,
+            }
+            stmt = insert_cls(SiteCrawlState).values(**values)
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["site_id"],
+                set_={
+                    key: value for key, value in values.items() if key != "site_id"
+                },
+            )
+            await db.execute(stmt)
+            migrated += 1
+
+        await db.delete(row)
+        await db.commit()
+        if migrated:
+            logger.info("已迁移 %d 个站点的抓取进度到 site_crawl_states", migrated)
+        return migrated
 
 
 async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False) -> None:

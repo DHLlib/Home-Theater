@@ -27,11 +27,14 @@ from app.services.catalog.cache_events import (
     invalidate_category_caches,
     invalidate_hidden_caches,
 )
-from app.services.catalog.aggregator import (
+from app.services.catalog.aggregator import is_operation_in_progress
+from app.services.catalog.aggregation_queue import (
+    mark_dirty_titles,
+    notify_aggregation_dirty,
+)
+from app.services.operations.catalog_lock import (
     acquire_operation_lock,
-    is_operation_in_progress,
     release_operation_lock,
-    refresh_aggregated_view,
 )
 from app.services.shared.notify_sender import Event, notify_sender
 
@@ -295,6 +298,10 @@ async def _delete_site(site_id: int, site_name: str) -> None:
                 site_id,
                 len(affected_norm_titles),
             )
+            # 与删除同一轮提交：删除完成后由唯一聚合 worker 重算这些标题。
+            if affected_norm_titles:
+                await mark_dirty_titles(db, affected_norm_titles)
+                await db.commit()
 
             await _delete_in_batches(
                 db,
@@ -317,23 +324,12 @@ async def _delete_site(site_id: int, site_name: str) -> None:
                 await db.commit()
             await _send_progress(site_id, "running", 90, "已删除站点")
 
-        # 9. 刷新聚合缓存（使用新 session，仅增量更新受影响的 norm_title）
-        #    必须先释放全局操作锁：refresh_aggregated_view 一旦检测到「有操作进行中」
-        #    就会直接跳过，导致被删除站点的多来源视频不会重建、分类也跟着消失。
-        release_operation_lock(f"delete_site_{site_id}")
+        # 9. 唤醒聚合 worker（受影响标题已在删除前登记到聚合待办）
+        await release_operation_lock(f"delete_site_{site_id}")
         lock_released = True
-        await _send_progress(site_id, "running", 92, "开始刷新聚合缓存")
-        async with async_session_factory() as db:
-            ok = await refresh_aggregated_view(
-                db,
-                affected_norm_titles=affected_norm_titles if affected_norm_titles else None,
-            )
-        if not ok:
-            logger.warning(
-                "site_delete_refresh_skipped site_id=%d 聚合缓存未刷新，"
-                "受影响视频会在下次刮削时恢复",
-                site_id,
-            )
+        await _send_progress(site_id, "running", 92, "已登记聚合待办")
+        if affected_norm_titles:
+            notify_aggregation_dirty()
         await _send_progress(site_id, "completed", 100, "删除完成")
         logger.info("site_delete_completed site_id=%d name=%s", site_id, site_name)
 
@@ -343,4 +339,4 @@ async def _delete_site(site_id: int, site_name: str) -> None:
         raise
     finally:
         if not lock_released:
-            release_operation_lock(f"delete_site_{site_id}")
+            await release_operation_lock(f"delete_site_{site_id}")

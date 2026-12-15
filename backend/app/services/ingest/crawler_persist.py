@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as insert_cls
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import RETRY_BASE_DELAY_SECONDS, RETRY_MAX_ATTEMPTS
-from app.models import AppConfig, VideoCache, _utcnow
-from app.services.catalog.aggregator import refresh_aggregated_view
+from app.models import VideoCache
+from app.services.catalog.aggregation_queue import (
+    mark_dirty_titles,
+    notify_aggregation_dirty,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +76,9 @@ async def upsert_list_fields(db: AsyncSession, entry: dict):
         },
     )
     await db.execute(stmt)
+    await mark_dirty_titles(db, [entry.get("norm_title")])
     await db.commit()
+    notify_aggregation_dirty()
 
 
 async def upsert_detail_fields(db: AsyncSession, entry: dict):
@@ -98,7 +102,9 @@ async def upsert_detail_fields(db: AsyncSession, entry: dict):
         },
     )
     await db.execute(stmt)
+    await mark_dirty_titles(db, [entry.get("norm_title")])
     await db.commit()
+    notify_aggregation_dirty()
 
 
 # ------------------------------------------------------------------
@@ -112,6 +118,7 @@ async def execute_upsert_with_retry(
     *,
     retry_base_delay: float = RETRY_BASE_DELAY_SECONDS,
     retry_max_attempts: int = RETRY_MAX_ATTEMPTS,
+    dirty_titles: set[str] | None = None,
 ) -> bool:
     """执行 upsert 语句并提交，带重试。失败时回滚并退避重试，最终失败记 error 返回 False。
 
@@ -121,7 +128,11 @@ async def execute_upsert_with_retry(
     for attempt in range(retry_max_attempts):
         try:
             await db.execute(stmt)
+            if dirty_titles:
+                await mark_dirty_titles(db, dirty_titles)
             await db.commit()
+            if dirty_titles:
+                notify_aggregation_dirty()
             return True
         except Exception:
             await db.rollback()
@@ -152,6 +163,7 @@ async def batch_upsert_list_fields(
         total_batches = (len(entries) + batch_size - 1) // batch_size
         for i in range(0, len(entries), batch_size):
             batch = entries[i : i + batch_size]
+            batch_titles = {e.get("norm_title") for e in batch if e.get("norm_title")}
             stmt = insert_cls(VideoCache).values(batch)
             stmt = stmt.on_conflict_do_update(
                 index_elements=["site_id", "original_id"],
@@ -173,6 +185,7 @@ async def batch_upsert_list_fields(
                 f"列表字段 batch={i // batch_size + 1}/{total_batches}",
                 retry_base_delay=retry_base_delay,
                 retry_max_attempts=retry_max_attempts,
+                dirty_titles=batch_titles,
             )
             if ok:
                 await evict_if_overflow(db)
@@ -199,6 +212,7 @@ async def batch_upsert_list_fields(
         "列表字段单批",
         retry_base_delay=retry_base_delay,
         retry_max_attempts=retry_max_attempts,
+        dirty_titles=affected,
     )
     if ok:
         await evict_if_overflow(db)
@@ -226,6 +240,7 @@ async def batch_upsert_detail_fields(
         total_batches = (len(entries) + batch_size - 1) // batch_size
         for i in range(0, len(entries), batch_size):
             batch = entries[i : i + batch_size]
+            batch_titles = {e.get("norm_title") for e in batch if e.get("norm_title")}
             stmt = insert_cls(VideoCache).values(batch)
             stmt = stmt.on_conflict_do_update(
                 index_elements=["site_id", "original_id"],
@@ -258,6 +273,7 @@ async def batch_upsert_detail_fields(
                 f"详情字段 batch={i // batch_size + 1}/{total_batches}",
                 retry_base_delay=retry_base_delay,
                 retry_max_attempts=retry_max_attempts,
+                dirty_titles=batch_titles,
             )
             if ok:
                 await evict_if_overflow(db)
@@ -292,6 +308,7 @@ async def batch_upsert_detail_fields(
         "详情字段单批",
         retry_base_delay=retry_base_delay,
         retry_max_attempts=retry_max_attempts,
+        dirty_titles=affected,
     )
     if ok:
         await evict_if_overflow(db)
@@ -299,61 +316,3 @@ async def batch_upsert_detail_fields(
         await asyncio.sleep(0)
     return affected
 
-
-# ------------------------------------------------------------------
-# 预聚合缓存刷新（双缓冲）
-# ------------------------------------------------------------------
-
-async def refresh_aggregated_cache(
-    db_factory,
-    pending_norm_titles: set[str],
-    refresh_lock: asyncio.Lock,
-    affected_norm_titles: set[str] | None = None,
-    *,
-    refresh_fn=refresh_aggregated_view,
-) -> None:
-    """刷新预聚合缓存：增量刷新，带 60 秒防抖。
-
-    `pending_norm_titles` 由调用方持有（实例级待刷新集合），刷新成功后原地移除；
-    刷新函数由调用方传入，保持 `crawler.refresh_aggregated_view` 的替换语义。
-    """
-    if affected_norm_titles:
-        pending_norm_titles.update(affected_norm_titles)
-
-    MIN_REFRESH_INTERVAL = 60
-    async with refresh_lock:
-        async with db_factory() as db:
-            result = await db.execute(
-                select(AppConfig).where(AppConfig.key == "aggregated_cache_computed_at")
-            )
-            row = result.scalar_one_or_none()
-            if row and row.value:
-                try:
-                    last = datetime.fromisoformat(row.value)
-                    if last.tzinfo is not None:
-                        last = last.replace(tzinfo=None)
-                    if (_utcnow() - last).total_seconds() < MIN_REFRESH_INTERVAL:
-                        return
-                except ValueError:
-                    pass
-
-            to_refresh = set(pending_norm_titles)
-            if not to_refresh:
-                return
-
-            ok = await refresh_fn(db, affected_norm_titles=to_refresh)
-            if ok:
-                # 仅移除已刷新成功的 title；刷新期间新进入的 title 保留待下次处理
-                pending_norm_titles -= to_refresh
-                now = _utcnow()
-                stmt = insert_cls(AppConfig).values(
-                    key="aggregated_cache_computed_at",
-                    value=now.isoformat(),
-                    updated_at=now,
-                )
-                stmt = stmt.on_conflict_do_update(
-                    index_elements=["key"],
-                    set_={"value": now.isoformat(), "updated_at": now},
-                )
-                await db.execute(stmt)
-                await db.commit()

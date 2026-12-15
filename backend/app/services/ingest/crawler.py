@@ -4,19 +4,19 @@
 - 首次全量：遍历所有站点的所有分类的所有页，list + 批量 videolist
 - 日常增量：从第一页开始扫，遇旧即停，只处理新增/变更记录
 - 5分钟检测：查各站第一页，有新内容则自动触发增量
-- 状态持久化：AppConfig key="crawler_state"
+- 状态持久化：每站点一行 site_crawl_states（旧 AppConfig crawler_state 启动时迁移）
 
 职责拆分（公开导入路径仍为 app.services.ingest.crawler）：
 - crawler.py：Crawler 编排 facade（任务状态机、全量/增量/补全流程）
 - crawler_fetch.py：list/videolist 请求、响应解析、分页与挑战页处理
-- crawler_persist.py：VideoCache upsert、批量提交、预聚合缓存刷新
-- crawler_state.py：取消信号、刮削日志、AppConfig 状态与统计快照
+- crawler_persist.py：VideoCache upsert、批量提交、同事务登记聚合待办
+- crawler_state.py：取消信号、刮削日志、每站点状态与统计快照
 
 统一维护任务适配：
 - 全量/增量/补全都可被 maintenance 协调器调度：stop_event 在页/批次边界
   合作式取消，progress 回调上报站点级进度，返回 {state, details, ...}。
-- run_full_crawl 实际执行期间持有 aggregator 全局操作锁（不只是启动前检查），
-  锁拿不到按 state='skipped' 返回；聚合刷新一律放在锁外。
+- run_full_crawl 实际执行期间持有 catalog 独占锁（不只是启动前检查），
+  锁拿不到按 state='waiting' 返回；聚合刷新由唯一 worker 在锁外消费待办。
 """
 from __future__ import annotations
 
@@ -42,15 +42,17 @@ from app.constants import (
     CRAWLER_PAGE_CONCURRENCY,
     CRAWLER_VIDEOLIST_BATCH_SIZE,
     FULL_CRAWL_LOCK_TIMEOUT,
+    INCREMENTAL_CATALOG_LOCK_TIMEOUT,
     RETRY_BASE_DELAY_SECONDS,
     RETRY_MAX_ATTEMPTS,
     WAF_CHALLENGE_BACKOFF_SECONDS,
 )
 from app.models import Site, SiteRemoteCategory, VideoCache, _utcnow
-from app.services.catalog.aggregator import (
+from app.services.catalog.aggregator import is_operation_in_progress
+from app.services.catalog.aggregation_queue import notify_aggregation_dirty
+from app.services.operations.catalog_lock import (
     acquire_operation_lock,
-    is_operation_in_progress,
-    refresh_aggregated_view,
+    catalog_shared_guard,
     release_operation_lock,
 )
 from app.services.operations.channel import get_channel_limiter
@@ -74,7 +76,6 @@ from app.services.ingest.crawler_persist import (
     evict_if_overflow,
     execute_upsert_with_retry,
     get_cached_item,
-    refresh_aggregated_cache,
     upsert_detail_fields,
     upsert_list_fields,
 )
@@ -82,8 +83,8 @@ from app.services.ingest.crawler_state import (
     ProgressCallback,
     add_log,
     append_history_snapshot,
-    load_state,
-    save_state,
+    load_site_state,
+    save_site_state,
     sleep_or_stop,
     stop_requested,
     update_stats_cache,
@@ -123,7 +124,6 @@ class Crawler:
         idle → incremental_running → idle
     """
 
-    STATE_KEY = "crawler_state"
     STATS_KEY = "crawler_stats"
     BATCH_SIZE = 2000
     PAGE_CONCURRENCY = CRAWLER_PAGE_CONCURRENCY
@@ -133,8 +133,6 @@ class Crawler:
         self._site_status: dict[int, str] = {}  # site_id -> status
         self._running = False
         self._logs: deque[dict] = deque(maxlen=50)
-        self._pending_norm_titles: set[str] = set()
-        self._refresh_lock = asyncio.Lock()
         self._fill_lock = asyncio.Lock()
         self._fill_active = False  # 补全任务是否在途（同步标记，避免重复启动竞态）
         self._fill_task: asyncio.Task | None = None
@@ -287,11 +285,11 @@ class Crawler:
             if tracker is not None and _stop_requested(stop_event):
                 await tracker.finish_pending("cancelled", "已取消")
         finally:
-            release_operation_lock(lock_op)
+            await release_operation_lock(lock_op)
 
-        # 聚合刷新必须在操作锁释放之后：锁内 refresh_aggregated_view 检测到
-        # 「全局操作进行中」会直接跳过，刮削看似不生效
-        await self._refresh_aggregated_cache()
+        # 抓取批次已在入库事务里登记聚合待办，这里只需唤醒聚合 worker。
+        # 它自己会在独占操作结束后再消费，不需要在锁内直接刷新。
+        notify_aggregation_dirty()
 
         total = len(results)
         ok_count = sum(1 for r in results if r["ok"])
@@ -469,68 +467,84 @@ class Crawler:
         progress: ProgressCallback | None = None,
         job_id: str | None = None,
     ) -> dict:
-        """对指定站点执行增量更新；同站全量/增量互斥，忙时返回 skipped。"""
+        """对指定站点执行增量更新；同站全量/增量互斥，忙时返回 waiting。"""
         if self._site_status.get(site_id) in ("full_crawling", "incremental_running"):
             return {"state": "waiting", "error": f"等待站点 {site_id} 当前刮削任务结束"}
+        current_op = is_operation_in_progress()
+        if current_op is not None:
+            return {"state": "waiting", "error": f"等待全局操作结束：{current_op}"}
 
-        self._site_status[site_id] = "incremental_running"
-        tracker: TaskTracker | None = None
-        try:
-            async with self._db_factory() as db:
-                site_result = await db.execute(select(Site).where(Site.id == site_id))
-                site = site_result.scalar_one_or_none()
+        async with catalog_shared_guard(
+            site_id, timeout=INCREMENTAL_CATALOG_LOCK_TIMEOUT
+        ) as acquired:
+            if not acquired:
+                return {
+                    "state": "waiting",
+                    "error": "等待独占维护任务或同站任务结束",
+                }
 
-            if not site:
-                return {"state": "skipped", "error": f"站点 {site_id} 不存在"}
+            self._site_status[site_id] = "incremental_running"
+            tracker: TaskTracker | None = None
+            try:
+                async with self._db_factory() as db:
+                    site_result = await db.execute(select(Site).where(Site.id == site_id))
+                    site = site_result.scalar_one_or_none()
 
-            tracker = TaskTracker(self._db_factory, job_id, "crawl.incremental") if job_id else None
-            async with get_channel_limiter().slot(
-                priority=CHANNEL_PRIORITY_SCHEDULED, label="crawl.incremental"
-            ):
-                if tracker is not None:
-                    await tracker.start(site.id, site_name=site.name, progress_total=1)
-                completed = await self._crawl_site_incremental(
-                    site, stop_event=stop_event
+                if not site:
+                    return {"state": "skipped", "error": f"站点 {site_id} 不存在"}
+
+                tracker = (
+                    TaskTracker(self._db_factory, job_id, "crawl.incremental")
+                    if job_id
+                    else None
                 )
-        except SourceChallengeError as exc:
-            # 人机校验是站点级信号：本轮直接中止，等下一轮调度重试，
-            # 不能按分类/页逐个硬试
-            logger.warning("增量更新站点 %s 被人机校验拦截: %s", site_id, exc)
-            error = (
-                f"站点人机校验拦截（HTTP {exc.status_code}），本轮已中止，"
-                "稍后按调度自动重试"
-            )
-            if tracker is not None:
-                await tracker.finish(site_id, "failed", error=error)
-            return {"state": "failed", "error": error}
-        except Exception as exc:
-            logger.warning("增量更新站点 %s 失败: %s", site_id, exc)
-            if tracker is not None:
-                await tracker.finish(site_id, "failed", error=str(exc))
-            return {"state": "failed", "error": str(exc)}
-        finally:
-            self._site_status[site_id] = "idle"
+                async with get_channel_limiter().slot(
+                    priority=CHANNEL_PRIORITY_SCHEDULED, label="crawl.incremental"
+                ):
+                    if tracker is not None:
+                        await tracker.start(site.id, site_name=site.name, progress_total=1)
+                    completed = await self._crawl_site_incremental(
+                        site, stop_event=stop_event
+                    )
+            except SourceChallengeError as exc:
+                # 人机校验是站点级信号：本轮直接中止，等下一轮调度重试，
+                # 不能按分类/页逐个硬试
+                logger.warning("增量更新站点 %s 被人机校验拦截: %s", site_id, exc)
+                error = (
+                    f"站点人机校验拦截（HTTP {exc.status_code}），本轮已中止，"
+                    "稍后按调度自动重试"
+                )
+                if tracker is not None:
+                    await tracker.finish(site_id, "failed", error=error)
+                return {"state": "failed", "error": error}
+            except Exception as exc:
+                logger.warning("增量更新站点 %s 失败: %s", site_id, exc)
+                if tracker is not None:
+                    await tracker.finish(site_id, "failed", error=str(exc))
+                return {"state": "failed", "error": str(exc)}
+            finally:
+                self._site_status[site_id] = "idle"
 
-        if progress is not None:
-            await progress(1, 1, {})
-        if _stop_requested(stop_event) or not completed:
-            # 协调器会依据 cancel_event 把任务标为 cancelled
+            if progress is not None:
+                await progress(1, 1, {})
+            if _stop_requested(stop_event) or not completed:
+                # 协调器会依据 cancel_event 把任务标为 cancelled
+                if tracker is not None:
+                    await tracker.finish(
+                        site_id, "cancelled", error="已取消",
+                        progress_completed=1, progress_total=1,
+                    )
+                return {
+                    "state": "partial",
+                    "error": "已取消",
+                    "progress_completed": 1,
+                    "progress_total": 1,
+                }
             if tracker is not None:
                 await tracker.finish(
-                    site_id, "cancelled", error="已取消",
-                    progress_completed=1, progress_total=1,
+                    site_id, "done", progress_completed=1, progress_total=1
                 )
-            return {
-                "state": "partial",
-                "error": "已取消",
-                "progress_completed": 1,
-                "progress_total": 1,
-            }
-        if tracker is not None:
-            await tracker.finish(
-                site_id, "done", progress_completed=1, progress_total=1
-            )
-        return {"state": "done", "progress_completed": 1, "progress_total": 1}
+            return {"state": "done", "progress_completed": 1, "progress_total": 1}
 
     def fill_in_progress(self) -> bool:
         """补全任务是否在途（含全局操作被占用时不可启动的判定，供 API 预检）。"""
@@ -792,32 +806,16 @@ class Crawler:
             overall_error = str(exc)
         finally:
             if acquired:
-                release_operation_lock(lock_op)
+                await release_operation_lock(lock_op)
             self._fill_stop_event = None
             self._fill_progress = None
 
-        # 收尾：聚合刷新 + 统计更新。期间 status 保持 running、_fill_active 保持
-        # True——终态发布过早会让前端拿到 done 后立即 refreshStats 读到旧统计，
-        # 也会让新任务抢占操作锁导致本次 affected titles 的刷新被跳过。
-        # 聚合刷新必须放在操作锁释放之后：refresh_aggregated_view 检测到
-        # 「全局操作进行中」会直接跳过，锁内调用等于白调（补全看似不生效的根因之一）。
+        # 收尾：唤醒聚合 worker（补全批次已在入库事务里登记待办）+ 统计更新。
+        # 期间 status 保持 running、_fill_active 保持 True——终态发布过早会让前端
+        # 拿到 done 后立即 refreshStats 读到旧统计。
+        notify_aggregation_dirty()
         tail_error: str | None = None
         try:
-            if affected_all:
-                async with self._db_factory() as db:
-                    refreshed = await refresh_aggregated_view(
-                        db, affected_norm_titles=affected_all
-                    )
-                if not refreshed:
-                    logger.warning(
-                        "fill_missing_videolist 聚合刷新被跳过，%d 个受影响标题转入待刷新队列",
-                        len(affected_all),
-                    )
-                    # 回填到 pending 通道（60 秒防抖），后续任意一次刷新会带上它们
-                    await self._refresh_aggregated_cache(
-                        affected_norm_titles=affected_all
-                    )
-
             await self._update_stats_cache(force=True)
         except Exception as exc:
             logger.exception("fill_missing_videolist 收尾阶段异常")
@@ -1049,9 +1047,8 @@ class Crawler:
         if not items:
             return False
 
-        state = await self._load_state()
         first_vod_time = items[0].get("updated_at")
-        site_state = state.get("sites", {}).get(str(site.id), {})
+        site_state = await self._load_site_state(site.id)
         last_vod_time = site_state.get("last_vod_time")
 
         return bool(
@@ -1104,12 +1101,10 @@ class Crawler:
         client = SourceClient(
             site_id=site.id, base_url=site.base_url, name=site.name
         )
-        affected_norm_titles: set[str] = set()
         blocked_count = 0
 
         try:
-            state = await self._load_state()
-            site_state = state.setdefault("sites", {}).setdefault(str(site.id), {})
+            site_state = await self._load_site_state(site.id)
             cat_states = site_state.setdefault("categories", {})
 
             async with self._db_factory() as db:
@@ -1161,7 +1156,7 @@ class Crawler:
                         # 批量 upsert list 字段（每 100 条一刷）
                         if len(batch_entries) >= CRAWLER_BATCH_INSERT_SIZE:
                             async with self._db_factory() as db:
-                                affected_norm_titles.update(await self._batch_upsert_list_fields(db, batch_entries))
+                                await self._batch_upsert_list_fields(db, batch_entries)
                             batch_entries = []
 
                         last_vod_time = items[-1].get("updated_at")
@@ -1173,11 +1168,10 @@ class Crawler:
 
                         # 避免内存无限堆积
                         if len(need_videolist) >= CRAWLER_BATCH_VIDEOLIST_SIZE:
-                            result = await self._batch_videolist(
+                            await self._batch_videolist(
                                 site, client, need_videolist, op="crawler_full",
                                 stop_event=stop_event,
                             )
-                            affected_norm_titles.update(result.affected)
                             need_videolist = []
 
                     # 记录本页日志（全量）
@@ -1200,7 +1194,7 @@ class Crawler:
                 # 已抓取的数据正常落库
                 if batch_entries:
                     async with self._db_factory() as db:
-                        affected_norm_titles.update(await self._batch_upsert_list_fields(db, batch_entries))
+                        await self._batch_upsert_list_fields(db, batch_entries)
                     batch_entries = []
 
                 if _stop_requested(stop_event):
@@ -1212,11 +1206,10 @@ class Crawler:
                 return False
 
             if need_videolist:
-                result = await self._batch_videolist(
+                await self._batch_videolist(
                     site, client, need_videolist, op="crawler_full",
                     stop_event=stop_event,
                 )
-                affected_norm_titles.update(result.affected)
 
             site_state["status"] = "idle"
             site_state["last_full_crawl"] = _utcnow().isoformat()
@@ -1230,7 +1223,7 @@ class Crawler:
             if all_times:
                 site_state["last_vod_time"] = max(all_times)
 
-            await self._save_state(state)
+            await self._save_site_state(site.id, site_state)
             return True
 
         except Exception as exc:
@@ -1240,7 +1233,6 @@ class Crawler:
             self._site_status[site.id] = "idle"
             await client.aclose()
             await self._update_stats_cache()
-            await self._refresh_aggregated_cache(affected_norm_titles=affected_norm_titles)
             if blocked_count:
                 logger.info(
                     "采集过滤 site=%s type=full 拦截 %d 条", site.name, blocked_count
@@ -1258,15 +1250,13 @@ class Crawler:
         中断的分类不推进 last_vod_time（由遇旧即停的分支天然保证），
         下次检测会重新扫描，不漏抓。
         """
-        state = await self._load_state()
-        site_state = state.setdefault("sites", {}).setdefault(str(site.id), {})
+        site_state = await self._load_site_state(site.id)
         cat_states = site_state.setdefault("categories", {})
 
         client = SourceClient(
             site_id=site.id, base_url=site.base_url, name=site.name
         )
 
-        affected_norm_titles: set[str] = set()
         blocked_count = 0
 
         async with self._db_factory() as db:
@@ -1344,10 +1334,8 @@ class Crawler:
                         # 批量 upsert list 字段（每 100 条一刷）
                         if len(batch_entries) >= CRAWLER_BATCH_INSERT_SIZE:
                             async with self._db_factory() as db:
-                                affected_norm_titles.update(
-                                    await self._batch_upsert_list_fields(
-                                        db, batch_entries
-                                    )
+                                await self._batch_upsert_list_fields(
+                                    db, batch_entries
                                 )
                             batch_entries = []
 
@@ -1370,17 +1358,16 @@ class Crawler:
                         page += 1
 
                         if len(need_videolist) >= CRAWLER_BATCH_VIDEOLIST_SIZE:
-                            result = await self._batch_videolist(
+                            await self._batch_videolist(
                                 site, client, need_videolist, op="crawler_incremental",
                                 stop_event=stop_event,
                             )
-                            affected_norm_titles.update(result.affected)
                             need_videolist = []
 
                 # 分类结束：刷新剩余 batch_entries
                 if batch_entries:
                     async with self._db_factory() as db:
-                        affected_norm_titles.update(await self._batch_upsert_list_fields(db, batch_entries))
+                        await self._batch_upsert_list_fields(db, batch_entries)
                     batch_entries = []
 
                 if new_last_vod_time:
@@ -1390,11 +1377,10 @@ class Crawler:
                 return False
 
             if need_videolist:
-                result = await self._batch_videolist(
+                await self._batch_videolist(
                     site, client, need_videolist, op="crawler_incremental",
                     stop_event=stop_event,
                 )
-                affected_norm_titles.update(result.affected)
 
             site_state["last_incremental"] = _utcnow().isoformat()
             all_times = [
@@ -1405,13 +1391,12 @@ class Crawler:
             if all_times:
                 site_state["last_vod_time"] = max(all_times)
 
-            await self._save_state(state)
+            await self._save_site_state(site.id, site_state)
             return True
 
         finally:
             await client.aclose()
             await self._update_stats_cache()
-            await self._refresh_aggregated_cache(affected_norm_titles=affected_norm_titles)
             if blocked_count:
                 logger.info(
                     "采集过滤 site=%s type=incremental 拦截 %d 条",
@@ -1635,11 +1620,11 @@ class Crawler:
             duration_ms=duration_ms,
         )
 
-    async def _load_state(self) -> dict:
-        return await load_state(self._db_factory, self.STATE_KEY)
+    async def _load_site_state(self, site_id: int) -> dict:
+        return await load_site_state(self._db_factory, site_id)
 
-    async def _save_state(self, state: dict):
-        await save_state(self._db_factory, self.STATE_KEY, state)
+    async def _save_site_state(self, site_id: int, site_state: dict) -> None:
+        await save_site_state(self._db_factory, site_id, site_state)
 
     async def _update_stats_cache(self, force: bool = False):
         """将统计结果预计算并写入 AppConfig，供看板 O(1) 读取。"""
@@ -1648,19 +1633,3 @@ class Crawler:
     async def _append_history_snapshot(self, db, total: int, with_detail: int):
         """向 crawler_stats_history 追加一个快照，保留最近 30 天。"""
         await append_history_snapshot(db, total, with_detail)
-
-    # ------------------------------------------------------------------
-    # 预聚合缓存刷新（实现在 crawler_persist.py）
-    # ------------------------------------------------------------------
-
-    async def _refresh_aggregated_cache(
-        self, affected_norm_titles: set[str] | None = None
-    ):
-        """刷新预聚合缓存：增量刷新，带 60 秒防抖。"""
-        await refresh_aggregated_cache(
-            self._db_factory,
-            self._pending_norm_titles,
-            self._refresh_lock,
-            affected_norm_titles,
-            refresh_fn=refresh_aggregated_view,
-        )

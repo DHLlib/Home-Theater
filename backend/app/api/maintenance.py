@@ -15,7 +15,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import MAINTENANCE_LIST_LIMIT_MAX
 from app.db import get_db
-from app.models import AppConfig, Site, SiteHealthCounter, SiteProbeLog
+from app.models import (
+    AppConfig,
+    Site,
+    SiteCrawlState,
+    SiteHealthCounter,
+    SiteProbeLog,
+)
 from app.schemas import (
     MaintenanceChannelSummary,
     MaintenanceJobCreate,
@@ -226,16 +232,22 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
         ).scalars().all()
         latest_logs = {log.site_id: log for log in log_rows}
 
-    # 刮削状态 / 统计快照（爬虫预计算的 AppConfig，O(1) 读取，不整表统计）
+    # 统计快照（爬虫预计算的 AppConfig）+ 每站点抓取状态（site_crawl_states）
     cfg_rows = (
         await db.execute(
-            select(AppConfig).where(AppConfig.key.in_(["crawler_state", "crawler_stats"]))
+            select(AppConfig).where(AppConfig.key.in_(["crawler_stats"]))
         )
     ).scalars().all()
     cfg = {row.key: row.value for row in cfg_rows}
-    crawler_state = _load_json(cfg.get("crawler_state"))
     crawler_stats = _load_json(cfg.get("crawler_stats"))
-    state_sites = crawler_state.get("sites", {})
+    state_rows = (await db.execute(select(SiteCrawlState))).scalars().all()
+    state_sites = {
+        str(row.site_id): {
+            "last_full_crawl": row.last_full_crawl,
+            "last_incremental": row.last_incremental,
+        }
+        for row in state_rows
+    }
     stats_by_site = {
         item["site_id"]: item
         for item in crawler_stats.get("by_site", [])
@@ -247,7 +259,7 @@ async def maintenance_overview(db: AsyncSession = Depends(get_db)):
 
     snapshot_fn = getattr(scheduler, "get_schedule_snapshot", None)
     if callable(snapshot_fn):
-        schedules = snapshot_fn()
+        schedules = await snapshot_fn()
     else:
         schedules = {
             "health_interval_seconds": getattr(scheduler, "PROBE_INTERVAL", None),

@@ -5,9 +5,12 @@ import json
 import pytest
 from sqlalchemy import select
 
-from app.models import AppConfig, Site, VideoCache, _utcnow
+from app.models import AggregatedDirtyTitle, AppConfig, Site, VideoCache, _utcnow
 from app.schemas import FillStatus, FillVideolistRequest
-from app.services.catalog.aggregator import acquire_operation_lock, release_operation_lock
+from app.services.operations.catalog_lock import (
+    acquire_operation_lock,
+    release_operation_lock,
+)
 from app.services.ingest.crawler import Crawler
 from app.services.ingest.fill_status import FillStatusTracker, fill_status_tracker
 from app.services.sources.source_client import SourceChallengeError, SourceHttpError
@@ -407,7 +410,7 @@ async def test_try_start_fill_conflict_returns_false(db_session, fake_client):
         assert crawler.try_start_fill() is False
         assert fill_status_tracker.snapshot()["state"] == "idle"
     finally:
-        release_operation_lock("site_delete")
+        await release_operation_lock("site_delete")
 
     # 第二道闸门：已有补全任务在途（用事件卡住第一个任务）
     gate = asyncio.Event()
@@ -580,77 +583,23 @@ async def test_overall_error_aggregates_blocked_site(db_session, fake_client):
 
 
 # ------------------------------------------------------------------
-# 边界 2a：聚合刷新/统计完成前任务保持活跃，新任务不能抢占
+# 边界 2a：补全批次把受影响标题写入聚合待办，不在请求路径刷新聚合
 # ------------------------------------------------------------------
 
-async def test_fill_stays_active_until_refresh_done(
-    db_session, fake_client, monkeypatch
-):
-    await _make_site(db_session, 1)
-    await _add_missing_rows(db_session, 1, ["1"])
-
-    refresh_entered = asyncio.Event()
-    refresh_release = asyncio.Event()
-
-    async def gated_refresh(db, affected_norm_titles=None):
-        refresh_entered.set()
-        await refresh_release.wait()
-        return True
-
-    monkeypatch.setattr(
-        "app.services.ingest.crawler.refresh_aggregated_view", gated_refresh
-    )
-
-    crawler = Crawler(async_session_factory)
-    assert crawler.try_start_fill() is True
-
-    # 等补全流程走到聚合刷新阶段（操作锁已释放）
-    await asyncio.wait_for(refresh_entered.wait(), timeout=10)
-    # 收尾期间：终态尚未发布，status 保持 running，新任务不得抢占
-    assert crawler._fill_active is True
-    assert fill_status_tracker.snapshot()["state"] == "running"
-    assert fill_status_tracker.snapshot()["finished_at"] is None
-    assert crawler.try_start_fill() is False
-
-    refresh_release.set()
-    await asyncio.wait_for(crawler._fill_task, timeout=30)
-    assert crawler._fill_active is False
-    # 放行、收尾完成后才发布 done
-    assert fill_status_tracker.snapshot()["state"] == "done"
-
-    # 任务彻底结束后可以再次启动
-    assert crawler.try_start_fill() is True
-    await crawler._fill_task
-
-
-# ------------------------------------------------------------------
-# 边界 2b：聚合刷新返回 False 时记 warning 并回填 pending 通道
-# ------------------------------------------------------------------
-
-async def test_refresh_skipped_backfills_pending_titles(
-    db_session, fake_client, monkeypatch, caplog
+async def test_fill_records_dirty_titles_for_aggregator(
+    db_session, fake_client
 ):
     await _make_site(db_session, 1)
     await _add_missing_rows(db_session, 1, ["1", "2"])
 
-    async def skipped_refresh(db, affected_norm_titles=None):
-        return False
-
-    monkeypatch.setattr(
-        "app.services.ingest.crawler.refresh_aggregated_view", skipped_refresh
-    )
-
     crawler = Crawler(async_session_factory)
-    with caplog.at_level("WARNING", logger="app.services.ingest.crawler"):
-        result = await crawler.fill_missing_videolist()
+    result = await crawler.fill_missing_videolist()
 
     assert result["state"] == "done"
-    # 刷新被跳过必须有 warning，不能静默
-    assert any(
-        "转入待刷新队列" in rec.message for rec in caplog.records
-    )
-    # affected titles 回填到 pending 通道，后续刷新会带上，不丢失
-    assert {"片1", "片2"} <= crawler._pending_norm_titles
+    dirty = (
+        await db_session.execute(select(AggregatedDirtyTitle.norm_title))
+    ).scalars().all()
+    assert {"片1", "片2"} <= set(dirty)
 
 
 # ------------------------------------------------------------------
@@ -675,7 +624,7 @@ async def test_terminal_state_after_stats_update(
     crawler = Crawler(async_session_factory)
     assert crawler.try_start_fill() is True
 
-    # 补全与聚合刷新都完成了，卡在统计更新：终态不能提前发布
+    # 补全已落库并登记待办，卡在统计更新：终态不能提前发布
     await asyncio.wait_for(stats_entered.wait(), timeout=10)
     snap = fill_status_tracker.snapshot()
     assert snap["state"] == "running"

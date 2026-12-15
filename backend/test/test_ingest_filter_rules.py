@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.api.settings_api import router as settings_router
 from app.db import get_db
-from app.models import Site, VideoCache
+from app.models import AggregatedDirtyTitle, Site, VideoCache
 from app.services.ingest.filter_rules import (
     DEFAULT_KEYWORDS,
     FilterRules,
@@ -137,6 +137,10 @@ async def test_purge_deletes_only_matching_rows(db_session):
         await db_session.execute(select(VideoCache.original_id))
     ).scalars().all()
     assert remaining == ["a3"]
+    dirty = (
+        await db_session.execute(select(AggregatedDirtyTitle.norm_title))
+    ).scalars().all()
+    assert set(dirty) == {"某片【影视解说】", "某片"}
 
 
 async def test_purge_is_noop_when_rule_disabled(db_session):

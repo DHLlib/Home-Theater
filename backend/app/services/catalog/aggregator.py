@@ -251,7 +251,6 @@ def _aggregate_records(
 # ------------------------------------------------------------------
 
 _INSERT_BATCH = 2000
-_INCREMENTAL_FALLBACK_THRESHOLD = 10000
 
 _SOURCE_ROWS_SELECT = """WITH
         year_freq AS (
@@ -341,40 +340,9 @@ async def _aggregated_advisory_guard():
             except Exception:  # noqa: BLE001
                 logger.warning("释放聚合 advisory lock 失败", exc_info=True)
 
-# 全局操作锁：防止删除站点、全量刮削、补全 videolist 同时进行
-_global_operation_lock = asyncio.Lock()
-_operation_in_progress: str | None = None
-
-
-def is_operation_in_progress() -> str | None:
-    """检查是否有全局操作正在进行，返回操作类型。"""
-    return _operation_in_progress
-
-
-async def acquire_operation_lock(operation: str, timeout: float = 300) -> bool:
-    """获取全局操作锁。
-    
-    返回 True 表示获取成功，False 表示超时。
-    操作完成后必须调用 release_operation_lock。
-    """
-    global _operation_in_progress
-    try:
-        await asyncio.wait_for(_global_operation_lock.acquire(), timeout=timeout)
-        _operation_in_progress = operation
-        logger.info("全局操作锁已获取: %s", operation)
-        return True
-    except asyncio.TimeoutError:
-        logger.warning("获取全局操作锁超时: %s", operation)
-        return False
-
-
-def release_operation_lock(operation: str) -> None:
-    """释放全局操作锁。"""
-    global _operation_in_progress
-    if _operation_in_progress == operation:
-        _operation_in_progress = None
-        _global_operation_lock.release()
-        logger.info("全局操作锁已释放: %s", operation)
+# 全局操作锁已迁移到 operations/catalog_lock.py（进程内 + PostgreSQL advisory lock）。
+# 这里重新导出原名字，保持既有 import 路径可用。
+from app.services.operations.catalog_lock import is_operation_in_progress  # noqa: E402
 
 
 async def sync_video_cache_norm_titles(
@@ -814,29 +782,30 @@ async def repair_orphan_aggregate_sources(db: AsyncSession) -> dict[str, int]:
 
 
 async def recover_pending_cleanup_titles(db: AsyncSession) -> int:
-    """启动时重放清理恢复标记。
+    """把旧版清理恢复标记迁入聚合待办表（兼容升级）。
 
-    清理删除缓存时会把受影响标题写入 cleanup_recovery_titles；若进程在
-    聚合刷新前退出，下次启动按这些标题做增量刷新，成功后清除标记。
+    新代码在删除 video_cache 的同一事务里直接写 aggregated_dirty_titles；
+    cleanup_recovery_titles 只用于升级前遗留的数据，启动时搬到待办表后删除。
     """
     result = await db.execute(select(CleanupRecoveryTitle.norm_title))
     titles = {row[0] for row in result.all() if row[0]}
     if not titles:
         return 0
 
-    logger.info("发现 %d 个清理恢复标记，开始重放聚合刷新", len(titles))
-    refreshed = await refresh_aggregated_view(db, affected_norm_titles=titles)
-    if not refreshed:
-        logger.warning("清理恢复刷新被跳过，保留 %d 个标记", len(titles))
-        return 0
+    from app.services.catalog.aggregation_queue import (
+        mark_dirty_titles,
+        notify_aggregation_dirty,
+    )
 
+    await mark_dirty_titles(db, titles)
     await db.execute(
         delete(CleanupRecoveryTitle).where(
             CleanupRecoveryTitle.norm_title.in_(titles)
         )
     )
     await db.commit()
-    logger.info("清理恢复完成: %d 个标题", len(titles))
+    notify_aggregation_dirty()
+    logger.info("清理恢复标记已迁入聚合待办: %d 个标题", len(titles))
     return len(titles)
 
 
@@ -1207,15 +1176,11 @@ async def refresh_aggregated_view(
         async with _aggregated_refresh_lock:
             try:
                 if affected_norm_titles:
-                    if len(affected_norm_titles) >= _INCREMENTAL_FALLBACK_THRESHOLD:
-                        logger.info(
-                            "受影响 norm_title 数量 %d 超过阈值 %d，降级为全量重建",
-                            len(affected_norm_titles),
-                            _INCREMENTAL_FALLBACK_THRESHOLD,
-                        )
-                        ok1 = await rebuild_aggregated_tables(db)
-                    else:
-                        ok1 = await incrementally_update_aggregated_tables(db, affected_norm_titles)
+                    # 受影响标题过多不再降级为全量重建：按批由聚合 worker 分批调用，
+                    # 全量重建只保留给手动/离线/空表自愈路径。
+                    ok1 = await incrementally_update_aggregated_tables(
+                        db, affected_norm_titles
+                    )
                 else:
                     ok1 = await rebuild_aggregated_tables(db)
 

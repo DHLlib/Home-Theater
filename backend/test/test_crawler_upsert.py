@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import select
 
-from app.models import Site, VideoCache
+from app.models import AggregatedDirtyTitle, Site, VideoCache
 from app.services.ingest.crawler import Crawler
 
 
@@ -57,6 +57,7 @@ async def test_batch_upsert_list_fields_inserts_successfully(db_session):
     row = await _get_video(db_session, 1, "1001")
     assert row is not None
     assert row.title == "Test Video"
+    assert await db_session.get(AggregatedDirtyTitle, "test video") is not None
 
 
 @pytest.mark.asyncio
@@ -86,8 +87,8 @@ async def test_batch_upsert_list_fields_retries_on_execute_failure(db_session, m
     upsert_calls = call_count
 
     assert affected == {"test video"}
-    # 第一次失败 + 第二次成功 = 2 次 execute（upsert 阶段）
-    assert upsert_calls == 2
+    # 第一次失败 + 第二次成功（upsert + 登记聚合待办 = 2 次 execute）
+    assert upsert_calls == 3
 
     monkeypatch.undo()
     row = await _get_video(db_session, 1, "1001")

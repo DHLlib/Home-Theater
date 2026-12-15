@@ -19,6 +19,7 @@ from app.models import (
     MaintenanceJob,
     MaintenanceTask,
     Site,
+    SiteCrawlState,
     SiteHealthCounter,
     SiteProbeLog,
     _utcnow,
@@ -652,14 +653,11 @@ async def test_overview_combines_sources(db_session, coordinator, monkeypatch):
     await db_session.flush()
     db_session.add(SiteProbeLog(site_id=1, ok=True, error=None, response_time_ms=50))
     db_session.add(
-        AppConfig(
-            key="crawler_state",
-            value=json.dumps({
-                "sites": {"1": {
-                    "last_full_crawl": "2026-01-01T00:00:00",
-                    "last_incremental": "2026-01-02T00:00:00",
-                }}
-            }),
+        SiteCrawlState(
+            site_id=1,
+            last_full_crawl="2026-01-01T00:00:00",
+            last_incremental="2026-01-02T00:00:00",
+            categories={},
         )
     )
     db_session.add(
@@ -674,10 +672,8 @@ async def test_overview_combines_sources(db_session, coordinator, monkeypatch):
     )
     await db_session.commit()
 
-    monkeypatch.setattr(
-        scheduler,
-        "get_schedule_snapshot",
-        lambda: {
+    async def _snapshot() -> dict:
+        return {
             "health_interval_seconds": 300,
             "fill_next_run_at": "2026-01-03T04:00:00Z",
             "sites": {"1": {
@@ -686,7 +682,12 @@ async def test_overview_combines_sources(db_session, coordinator, monkeypatch):
                 "last_check_status": "ok",
                 "last_error": None,
             }},
-        },
+        }
+
+    monkeypatch.setattr(
+        scheduler,
+        "get_schedule_snapshot",
+        _snapshot,
         raising=False,
     )
 
