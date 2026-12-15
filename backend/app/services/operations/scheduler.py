@@ -81,11 +81,21 @@ crawler: Crawler | None = None
 
 async def _get_health_counter(db, site_id: int) -> SiteHealthCounter:
     """获取或创建站点健康计数器。"""
-    counter = await db.get(SiteHealthCounter, site_id)
-    if counter is None:
-        counter = SiteHealthCounter(site_id=site_id)
-        db.add(counter)
-        await db.flush()
+    # 注意 site_id 是唯一键不是主键：按实际主键 get 会取到/撞到别的站点。
+    # 用 INSERT ... ON CONFLICT DO NOTHING 兼容并发探测（调度器 + 手动探活）。
+    stmt = insert_cls(SiteHealthCounter).values(
+        site_id=site_id,
+        failure_count=0,
+        recovery_count=0,
+        updated_at=_utcnow(),
+    )
+    stmt = stmt.on_conflict_do_nothing(index_elements=["site_id"])
+    await db.execute(stmt)
+    counter = (
+        await db.execute(
+            select(SiteHealthCounter).where(SiteHealthCounter.site_id == site_id)
+        )
+    ).scalar_one()
     return counter
 
 
@@ -108,7 +118,11 @@ async def _increment_recovery_count(db, site_id: int) -> int:
 
 async def _reset_failure_count(db, site_id: int) -> None:
     """重置失败计数。"""
-    counter = await db.get(SiteHealthCounter, site_id)
+    counter = (
+        await db.execute(
+            select(SiteHealthCounter).where(SiteHealthCounter.site_id == site_id)
+        )
+    ).scalar_one_or_none()
     if counter:
         counter.failure_count = 0
         await db.commit()
@@ -116,7 +130,11 @@ async def _reset_failure_count(db, site_id: int) -> None:
 
 async def _reset_recovery_count(db, site_id: int) -> None:
     """重置恢复计数。"""
-    counter = await db.get(SiteHealthCounter, site_id)
+    counter = (
+        await db.execute(
+            select(SiteHealthCounter).where(SiteHealthCounter.site_id == site_id)
+        )
+    ).scalar_one_or_none()
     if counter:
         counter.recovery_count = 0
         await db.commit()

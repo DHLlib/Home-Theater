@@ -417,3 +417,28 @@ async def test_get_schedule_snapshot(db_session):
     assert site["last_check_status"] == "error"
     assert site["last_error"] == "boom"
 
+
+async def test_health_counter_looked_up_by_site_id(db_session):
+    """site_id 是唯一键不是主键：不能按 id=site_id 取到别的站点的计数器。"""
+    await _make_site(db_session, 1)
+    await _make_site(db_session, 2)
+    db_session.add(
+        SiteHealthCounter(id=2, site_id=1, failure_count=5, recovery_count=0)
+    )
+    await db_session.commit()
+
+    count = await scheduler._increment_failure_count(db_session, 2)
+
+    assert count == 1
+    counter = (
+        await db_session.execute(
+            select(SiteHealthCounter).where(SiteHealthCounter.site_id == 2)
+        )
+    ).scalar_one()
+    assert counter.id != 2
+    other = (
+        await db_session.execute(
+            select(SiteHealthCounter).where(SiteHealthCounter.site_id == 1)
+        )
+    ).scalar_one()
+    assert other.failure_count == 5
