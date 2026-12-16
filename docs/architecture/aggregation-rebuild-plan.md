@@ -1,6 +1,6 @@
 # 聚合表全量重建：影子表 + 分桶 + 原子换表（方案）
 
-> 状态：方案评审中（2026-12-16，未实现）
+> 状态：方案评审中（2026-12-16，未实现；按个人项目的数据清理接受度及代码评审修订）
 > 适用代码：`backend/app/services/catalog/aggregator.py`、`backend/scripts/rebuild_aggregated.py`、`backend/app/main.py`、`backend/app/api/videos/*`、`backend/app/api/category_settings.py`、`backend/app/services/catalog/video_category_projection.py`、`backend/app/services/enrichment/service.py`
 
 ## 1. 背景与现状
@@ -26,8 +26,21 @@ COMMIT
   `aggregated_sources` 162 万行，`video_categories` 33.2 万行；全量重建约 24 分钟。
 - 整个重建是一个事务：中途失败/进程退出会全部回滚；事务一直持有
   `CATEGORY_PROJECTION_ADVISORY_LOCK` 的 xact 锁，分类挂载任务会被卡到重建结束。
-- 一次性 `DELETE` 60 多万行主表行 + 150 多万行来源行，且写入过程持续维护 10+ 个索引，
-  产生大量 WAL、表和索引膨胀。
+- 一次性 `DELETE` 全部聚合行（当前约 40.9 万视频、162 万来源），且写入过程持续维护 10+ 个索引，
+  产生大量 WAL、表和索引膨胀；实际行数以执行前统计为准。
+- 重建前的 `sync_video_cache_norm_titles` 会分批读取标题并提交已变更的 `norm_title`，但当前没有
+  同事务登记新旧标题到 dirty 队列。若后续重建失败，缓存规范名已变而旧聚合表仍在，可能留下待修复差异。
+  应将规范名变更作为有版本的一次性迁移，并在更新缓存时同事务登记旧/新标题；平时全量重建不重复扫描
+  全部标题计算规范名。
+- 这次全量重建不是日常定时任务：正常爬虫/清理通过 `aggregated_dirty_titles` 按标题增量刷新；
+  全量路径主要由聚合表为空时的启动自愈和 `rebuild_aggregated.py` 手动触发。因此，重建改造
+  主要改善维护耗时、长事务和失败恢复，不会直接加快稳定状态下的首页/搜索 SQL。
+- 当前主聚合数据在同一事务中提交。PostgreSQL MVCC 下，重建未提交时普通读请求仍能读旧数据；
+  因此“构建期间旧数据可读”不是影子表相对现实现有的新增能力。影子方案的价值在于缩短写事务、
+  降低失败重做范围及控制投影锁；最终 DDL 切换仍需短暂拿到强表锁。
+- `rebuild_aggregated.py` 的说明仍写着重建时列表可能短暂变空/不全，与当前视频/来源同事务提交
+  的实现不符，应随本方案实现一并修正文案。推荐表在主表提交后另行重建，当前有单独的空表窗口，
+  这是需要实际修复的用户可见问题。
 
 ### 1.2 已验证的引用关系
 
@@ -57,20 +70,25 @@ COMMIT
 注意：当前 `_clear_aggregated_tables()` 的 `DELETE FROM aggregated_videos` 会触发上述
 级联：`favorites`、`play_progress`、`hidden_videos`、`video_categories` 会被一起删除，
 `download_tasks.video_id` 会被置空。分类投影随后由 `backfill_video_categories` 重建，
-hidden 由后台刷新重建，但收藏/进度会直接丢失。这是现状里的一个隐患，新方案要显式
-处理这些引用，不能再依赖级联副作用。
+hidden 由后台刷新重建，收藏/进度行会被级联删除。增量路径也会先按 `norm_title` 删除
+`aggregated_videos` 行再插回，因此相同级联不只发生在全量重建时。项目所有者已明确接受：
+为优化而重建聚合读模型时，允许清除旧聚合 ID 关联的数据。此项不再是阻止影子换表的条件，
+但必须在维护任务说明和验收中明确列出受影响表，不能把数据清理伪装成无损更新。
 
 ### 1.3 已确认的产品前提
 
 - 允许全量重建更换 `aggregated_videos.id`（不保留旧 id）。
-- `favorites`/`play_progress` 等用户数据丢失可接受；但仍按“尽量保留 title/year 行、清空
-  过期 `video_id`”处理，成本可忽略，不把它们作为性能约束。
-- `video_cache` 不删除：重建只从本地 cache 重算，不需要重新爬站点。
+- 收藏/播放进度等旧数据的清除已获接受；不要求为旧聚合 ID 做映射或回填。是否保留
+  `title/year` 行由实现成本决定，不再作为性能约束。下载任务的播放关联可置空，任务记录和下载文件
+  不属于聚合影子表清理范围。
+- `video_cache` 是本地重建输入，不删除；站点配置、分类挂载和任务历史也不属于本方案的清理目标。
+- 序列保持单调递增，不重置到旧 ID 范围；这样可避免 ID 复用造成客户端缓存误命中。
 
 ## 2. 设计目标
 
 1. 从 24 分钟单事务改为**可分桶、可续跑、可观测、可取消**的重建流程。
-2. 读路径全程可用：构建期间读旧表，最后一次短事务切换；不出现“半个库新、半个库旧”。
+2. 发布前继续由旧聚合表服务读取；新数据构建完成后原子切换，避免跨表混代。此目标是保持一致性，
+   不把“读路径首次可用”当作相对当前 MVCC 事务实现的收益。
 3. 大表插入期间不维护二级索引：影子表堆表写入 + 最后批量建索引。
 4. 不靠重建期间的全局下线来保证正确性：爬虫继续写 `video_cache`，变更由
    `aggregated_dirty_titles` 记录，换表后由聚合 worker 补齐。
@@ -89,6 +107,11 @@ hidden 由后台刷新重建，但收藏/进度会直接丢失。这是现状里
   `video_cache`；范围桶能直接用 btree，也不增加爬虫写入时的索引维护成本。
 - 桶数量按目标行数自适应（例如每桶约 10 万条 `video_cache` 行），启动时计算后持久化；
   桶边界在本次 rebuild 状态里固定。
+- 边界按来源行数分布估算并允许单个大标题造成不均衡；不要只按不同标题的数量均分。
+- 桶过滤条件必须进入该桶涉及的全部 CTE，包括 `year_freq`、`best_year` 和 `source_rows`；否则每桶
+  可能重扫全量 `video_cache`，抵消分桶收益。每阶段需用真实数据副本检查 `EXPLAIN (ANALYZE, BUFFERS)`。
+- 来源回连应使用与唯一键一致、可用索引的年份表达式，并实测查询计划。当前来源 SQL 的
+  `IS NOT DISTINCT FROM` 与唯一索引表达式 `(COALESCE(year, -1))` 口径不同，不应默认能走预期索引。
 
 ### 3.2 影子表与阶段
 
@@ -97,32 +120,38 @@ hidden 由后台刷新重建，但收藏/进度会直接丢失。这是现状里
 - `aggregated_videos_next`
 - `aggregated_sources_next`
 - `video_categories_next`
-- `hidden_videos_next`
-- `recommended_videos_next`（表很小，也可以换表后立即重建；为原子读一致建议一并切换）
+
+不创建 `hidden_videos_next`：换表时清空旧 hidden 行并重绑外键，随后失效隐藏缓存、调度现有后台刷新。
+隐藏投影过期期间沿用 `video_query` 的内联过滤兜底。`recommended_videos` 仅十几条，保留正式表，
+在发布事务内根据影子主表重建，避免旧 ID 卡片和当前“先提交 DELETE、后提交 INSERT”的空表窗口。
 
 阶段顺序（每步完成后提交并更新 rebuild 状态）：
 
-1. **preflight**：检查磁盘/连接/锁；计算桶边界；创建影子表结构（只保留列默认值/序列，
-   不建二级索引）；写入 `rebuild_state`。
+1. **preflight**：检查磁盘/连接/锁；计算桶边界；创建影子表结构（加载阶段不建二级索引）；
+   建立统一维护任务及每桶进度状态。按 `pg_total_relation_size` 预估旧表 + 影子表 + 索引的峰值空间。
 2. **videos**：按桶 `INSERT INTO aggregated_videos_next ...`，每批/每桶一个事务。
    桶内仍用现有聚合 SQL（`COLLATE "C"` 分组、title 投票、year 回填、source_count 统计）。
-3. **建 videos 需要的索引**：至少建 `(norm_title, COALESCE(year,-1))` 唯一索引和
-   `norm_title` 索引，供 sources 阶段 join；其余索引最后统一建。
+3. **建 videos 需要的索引**：供 sources 阶段 join 的键索引先建；其余索引最后统一建。
+   唯一索引定义须与 `COLLATE "C"` 分组语义一致。当前 `main.py` 和测试 fixture 的
+   `uix_aggregated_videos_norm_year` DDL 没有显式 `COLLATE "C"`，需核实实际数据库定义并统一；
+   单靠同名 `CREATE INDEX IF NOT EXISTS` 不会校验或修正已有索引定义。
 4. **sources**：按桶 `INSERT INTO aggregated_sources_next ...`，经
    `(norm_title, year)` join 影子视频；桶提交并记进度。
-5. **派生表**：用影子 sources + 当前分类挂载关系构建 `video_categories_next`；
-   用影子 sources/video_categories 构建 `hidden_videos_next`；构建前清理影子表中
-   已不存在的 `site_id` / `remote_category_id` 引用；最后构建 `recommended_videos_next`。
+5. **派生表**：用影子 sources + 当前分类挂载关系构建 `video_categories_next`；期间只在该阶段
+   持有分类投影锁并协调分类 CRUD/挂载，避免整个 24 分钟都暂停分类写入。清理影子表中已不存在的
+   `site_id` / `remote_category_id` 引用。hidden 在发布时失效并由既有后台任务刷新；推荐表在发布
+   事务内小批量重建。
 6. **收尾校验**：校验影子视频数与来源数、孤儿视频数（应为 0）、`source_count` 回填；
-   对影子表批量创建其余所有索引/唯一约束（从生产库 `pg_indexes`/`pg_constraint`
-   的完整清单克隆，包含表达式索引、trgm 索引、INCLUDE 索引）。
+   按明确维护的索引 DDL 清单创建其余索引/约束，并用 `pg_get_indexdef`、`pg_constraint`
+   对比生产定义；不把运行时目录的盲目克隆当作定义来源。清单包含表达式、collation、trgm、
+   partial、INCLUDE、排序方向和 FK 行为。
 7. **swap（单事务，见 3.3）**。
 8. **post-swap**：`refresh_remote_source_counts`、`invalidate_hidden_caches`、
    `invalidate_category_caches`、bump aggregation generation、通知 worker 排空 dirty；
-   旧表清理/备份按 3.4 处理。
+   成功提交后立即删除旧聚合表，默认不保留 `_old` 备份以控制磁盘峰值时长。
 
-所有阶段都可从持久化状态续跑；桶边界/阶段/进度/时间/错误均落表（建议
-`aggregation_rebuild_state` 单行表，或 `app_config` key）。
+用户可见的触发、进度、取消与恢复优先复用 `maintenance_jobs`；桶边界/阶段/进度/时间/错误
+可放任务 `details` 或独立的每桶状态表。避免另建一套与统一维护页重复的任务 API。
 
 ### 3.3 换表协议
 
@@ -131,41 +160,41 @@ swap 是一个**短事务**：
 
 1. 获取旧表/影子表的必要锁（重命名/删除需要 ACCESS EXCLUSIVE；日常查询很短，
    必要时重试，不在构建期长时间持锁）。
-2. 删除指向旧 `aggregated_videos` 的外键：
+2. 从 `pg_constraint` 动态枚举所有指向旧 `aggregated_videos` 的入向外键，并与显式允许清理的清单
+   比对；禁止只依赖硬编码名称。删除/重建这些外键：
    - `favorites.fk_favorites_video`
    - `play_progress.fk_play_progress_video`
    - `download_tasks.fk_download_tasks_video`
-   - 影子表内 `aggregated_sources_next` / `video_categories_next` / `hidden_videos_next`
-     的 FK 建在影子表之间，换名后自然指向新表，不需要重建。
+   - 旧 `aggregated_sources` / `video_categories` / `hidden_videos` 的入向 FK；新来源、分类影子表
+     的 FK 与正式目标表按最终名称重建并校验。`hidden_videos` 保留正式表但在发布时清空并重绑。
 3. 把旧表改名/删除、影子表改为正式名：
-   - `aggregated_videos` / `aggregated_sources` / `video_categories` /
-     `hidden_videos` / `recommended_videos`（若一并切换）。
+   - `aggregated_videos` / `aggregated_sources` / `video_categories`。
    - 先释放旧索引/约束名字，再把新索引/约束改回正式名字（启动时的
      `CREATE INDEX IF NOT EXISTS` 依赖正式名字，不能留临时名字）。
 4. 序列归属：`aggregated_videos_id_seq` / `aggregated_sources_id_seq` 先
    `OWNED BY NONE`，新表默认值继续用同一序列；新表接上后再 `OWNED BY 新表.id`，
    避免 `DROP TABLE` 连带删除序列；id 不从旧 id 复用。
 5. 清理旧引用：
-   - `favorites` / `play_progress` / `download_tasks` 的 `video_id` 置空
-     （title/year 主键仍在，接口不返回该列，功能不受影响）；
-   - 重建/切换 `video_categories`、`hidden_videos`、`recommended_videos`，不再引用旧 id；
+   - `favorites` / `play_progress` 的旧聚合 ID 关联数据允许清除；`download_tasks.video_id` 置空，
+     不删除任务记录或下载文件；具体清理范围作为维护任务说明展示；
+   - 重建/切换 `video_categories`，清空 `hidden_videos` 并重绑到新表，原子更新 `recommended_videos`；
    - 清理换表前已消失的 site/remote 引用并做孤儿检查。
 6. 重建入向外键（`favorites`、`play_progress`、`download_tasks`），
    以 `NOT VALID` + 后续/同事务校验的方式尽量缩短 swap 阻塞时间；
    同步更新所有缓存失效。
-7. 旧表处理：可以在 swap 后改名为 `*_old` 保留一小段时间用于回滚，但正式索引/约束
-   名字必须先释放给新表；建议文档规定保留策略，之后单独事务 DROP，避免长期占用磁盘。
+7. 旧表处理：用户接受旧聚合数据清理，默认在 swap 事务中释放旧表名并在成功提交后立即 DROP；
+   不保留 `_old` 回滚副本。若未来运维需要回滚副本，必须重新估算磁盘并单独开启该模式。
 
 ### 3.4 外部表/派生表处理
 
 | 对象 | 重建期间 | 换表时/换表后 |
 |---|---|---|
-| `favorites` | 不读写 | 去掉旧 FK；`video_id` 置空；title/year/来源 JSON 保留 |
-| `play_progress` | 不读写 | 去掉旧 FK；`video_id` 置空；title/year 进度保留 |
-| `download_tasks` | 不读写 | 去掉旧 FK；`video_id` 置空（原本就是 SET NULL 语义） |
-| `video_categories` | 影子表构建 | 与主表一起换名；分类队列在重建期间暂停 |
-| `hidden_videos` | 影子表构建 | 一起换名；`hidden` 内存缓存失效；后台刷新在重建期间暂停 |
-| `recommended_videos` | 影子表构建或换表后立即重建 | 需要新 id；不能留旧 id 卡片 |
+| `favorites` | 不读写 | 允许删除旧聚合关联的收藏行；明确展示数据清理范围 |
+| `play_progress` | 不读写 | 允许删除旧聚合关联的进度行；明确展示数据清理范围 |
+| `download_tasks` | 不读写 | `video_id` 置空，不删除任务、文件或历史 |
+| `video_categories` | 分类 CRUD/挂载可在主表分桶期间继续 | 分类投影阶段短暂排队；与主表一起换名 |
+| `hidden_videos` | 保留旧表至发布 | 发布事务清空旧 ID 行并重绑 FK；失效内存缓存，走现有内联过滤兜底并后台刷新 |
+| `recommended_videos` | 保留正式表 | 发布事务内按影子数据重建，确保新列表不读到旧 ID 快照；删除与插入同事务 |
 | `video_external_ids` / `video_enrichment_misses` | 可继续写入 | 无 FK，`video_id` 可能指向旧 id；业务读取以 `work_key` 为准，允许作为统计字段残留 |
 | `mv_aggregated_videos` / `aggregated_videos_dup_backup` | 不读写 | 不动，不参与当前路径 |
 
@@ -184,12 +213,12 @@ swap 是一个**短事务**：
 
 - `category_link_queue` 的重算使用 `pg_advisory_xact_lock(CATEGORY_PROJECTION_ADVISORY_LOCK)`；
   重建是多事务长流程，不能在整段流程持有 xact 锁。
-- 方案：重建状态置位后，分类队列 worker 在领取任务前检查状态，遇到 rebuilding 时
-  把任务保留为等待/不执行；重建结束后按当前新表重算。
+- 分类挂载队列可在视频/来源分桶期间继续处理；进入 `video_categories_next` 构建前，先持有投影锁，
+  按当前最新的 `site_category_links` / `system_categories` 构建，再与影子主表一并切换。队列任务只在
+  该阶段短暂等待，任务行保留，发布后继续处理。所有会改变投影输入的分类 CRUD 也必须遵守同一锁。
 - `system_categories` 的删除/移动会级联或修改 `video_categories`；分类挂载的
-  attach/detach 会修改 `system_category_links`。这些入口需要在重建期间被暂停或排队
-  （或至少禁止删除/移动分类），否则影子 `video_categories_next` 会引用已删除分类或
-  使用过期挂载关系。
+  attach/detach 会修改 `system_category_links`。这些入口在分类投影构建和 swap 的短阶段需排队，
+  不能在分类影子快照形成后继续提交，否则会发布过期投影。
 - `site_remote_categories` 的 crawler/手动刷新会新增分类、删除“未挂载旧行”；
   影子 sources 里的 `remote_category_id` 可能因此失效。收尾阶段必须清理影子表中
   已不存在的 `remote_category_id`（置 NULL）与 site 引用；更稳妥的是重建状态期间
@@ -207,17 +236,18 @@ swap 是一个**短事务**：
 #### hidden 后台刷新
 
 - `refresh_hidden_videos` 每 5 分钟后台 DELETE/INSERT `hidden_videos`，还会做
-  lock_timeout 重试；重建期间必须暂停（或让它只写下一张影子隐藏表），否则换表时
-  会争锁/写入旧表；换表后 `invalidate_hidden_caches` 并让正常刷新继续。
+  lock_timeout 重试。分桶阶段沿用现有刷新；swap 时用短 `lock_timeout` 等待正在运行的刷新事务，
+  清空 hidden 行并重绑 FK。换表后失效内存缓存，沿用内联过滤兜底并调度刷新；无需整场重建都暂停。
 
 #### TMDB
 
 - `video_meta_external`/`video_external_ids` 以 `work_key` 为主，跨重建稳定；无 FK 的
   `video_id` 字段会变旧只是统计/溯源信息。
 - **库内扫描游标是 `aggregated_videos.id`**（`enrichment/service.py` 的
-  `start_scan/after_id/_scan_loop`）：重建换 id 后旧 cursor 会跳过/错位，甚至断点续跑
-  逻辑失效。方案要求：重建前暂停 TMDB 库内扫描（或换表后重置 scan 状态/游标，并从 0
-  重新扫描），正在跑的 `enrich_video(video_id)` 任务容忍行不存在/按 work_key 重做。
+  `start_scan/after_id/_scan_loop`）。当前序列不会随 `DELETE` 重置；若新表继续使用单调递增的
+  正式序列，旧 cursor 通常会导致重扫新 ID，而不是跳过新行。不要默认从 0 重扫；发布时验证
+  cursor 与新 ID 范围，允许按 `work_key` 幂等跳过已匹配项。若未来重用 ID 或更换序列，再暂停扫描
+  并迁移游标；长期可改用稳定作品键游标。
 - 按需补全（详情页触发）以标题/年份/work_key 获取作品信息，不依赖稳定聚合 id；
   重建期间短暂查询到旧行/无行应容忍。
 
@@ -241,36 +271,46 @@ swap 是一个**短事务**：
 - 进度状态持久化：阶段、桶号/总桶数、桶边界、每桶开始/结束时间、错误、run_id。
 - 支持在换表前的桶边界取消；已完成的桶不重做（影子表数据保留），下次从当前桶续跑。
 - 换表事务本身很短，失败则影子表仍保留，可重试 swap。
-- 应用启动时若发现 rebuilding 状态：继续暂停聚合 worker；由 rebuild 任务/脚本显式续跑
-  或取消（取消时丢弃影子表并清状态，才恢复 dirty 消费）。不能让离线脚本进程死掉
-  后 worker 永久停摆。
+- 应用启动时若发现 rebuilding 状态，先检查 run lease/heartbeat：有效租约才暂停聚合 worker；
+  租约过期且未 swap 时，将任务标为 interrupted、丢弃或续跑影子表并恢复 dirty 消费；若 swap
+  与任务状态已在同一事务提交，则继续 post-swap 收尾。不能让离线脚本进程死掉后 worker 永久停摆。
 
 ### 3.7 性能策略
 
-- 无大范围 DELETE；影子表插入 + 批量建索引，避免 24 分钟事务与巨量 undo/vacuum。
+- 无主表大范围逐行 DELETE；影子表插入 + 批量建索引，避免 24 分钟主表事务及级联写放大。
 - 桶事务大小受控，便于内存管理和失败重试；parallel index build / `maintenance_work_mem`
   可按机器调整。
 - 影子表加载阶段可 `SET LOCAL synchronous_commit = off`（崩溃时影子可丢弃/重跑，
   主表不变），swap 事务使用正常提交。
 - 桶数与每桶行数通过真实库测量调整；重建前后跑 `audit_aggregated.py` 验证不变量。
-- 限制：磁盘需要容纳影子表 + 索引（当前主聚合表约 2.7GB、索引另计；扩容前需预检
-  空间）；重建期间 DB IO/CPU 会升高，可安排在低峰。
+- **收益预估（待真实数据副本压测）**：当前约 24 分钟。若旧表删除和逐行索引维护占主要耗时，
+  影子堆表加载、一次性建索引预计可缩短约 10%–35%（约 16–22 分钟）；若 SQL 扫描、分组和磁盘
+  读取占主要耗时，则可能只快 0%–15%，甚至因重复桶扫描/并发 IO 持平或变慢。此范围是容量规划
+  假设，不是承诺值。稳定状态下首页/搜索查询不变，不能预期直接提速；重建时的 IO 竞争可能抬高
+  请求 p95，需和重建耗时一起验收。
+- 约 162 万来源按每桶约 10 万行约为 16–17 桶；均匀时单桶工作量约对应现有总工作的 1/16，
+  这只表示失败重做范围，不等于每桶固定 1.5 分钟。标题倾斜、索引计划和 IO 会改变实际耗时。
+- 分类投影锁目标从覆盖完整重建，缩短为影子分类投影构建及发布阶段；需单独测量，初始验收目标
+  为分类操作等待不超过 1 分钟。构建期间旧分类数据仍可读，分类写入在短投影阶段排队。
+- 限制：构建峰值需要容纳一整份影子聚合数据及索引；旧代在切换前必须保留。swap 事务中将旧表
+  改名并释放正式索引名，提交后立即 drop 临时旧表，不保留回滚副本。重建期间 DB IO/CPU 会升高，
+  可低优先级限速并安排在低峰。
 
 ## 4. 对系统其他功能的影响清单
 
 | 功能/模块 | 依赖 | 影响与处理 |
 |---|---|---|
-| 首页/分类/搜索/详情/播放 | 读 `aggregated_videos/sources/categories/hidden/recommended` | 构建期间继续读旧表；swap 短事务切换；期间无“空库”窗口；swap 后缓存需失效 |
-| 分类设置/分类映射 | `video_categories`、`system_categories`、`site_category_links`、`site_remote_categories` | 分类队列重建期间暂停/排队；分类 CRUD 的删除/移动需要禁止或等待；`refresh_remote_source_counts` 换表后重算；影子 categories 与主表一起切换 |
-| 隐藏禁用站点/分类 | `hidden_videos` + 内存缓存 | 影子表重建并一起切换；暂停后台 hidden 刷新；换表后失效缓存；列表内联过滤作为兜底 |
-| 首页推荐 | `recommended_videos.aggregated_video_id` | 换表后重建/影子切换，不能保留旧 id；推荐卡片按新 id 展示 |
-| 收藏/播放进度/下载 | `favorites/play_progress/download_tasks.video_id` FK | 去掉旧 FK，`video_id` 置空，title/year 数据保留；下载响应与前端收藏/进度类型不依赖 `video_id`（收藏/进度接口可能序列化整个 ORM 行，但消费端不用该列）；播放/进度键不依赖它；下载历史不受影响（用户已接受可丢失） |
+| 首页/分类/搜索/详情/播放 | 读 `aggregated_videos/sources/categories/hidden/recommended` | 分桶期间读旧表；swap 短事务切换；发布后 bump generation 并使前端缓存失效。现有读路径已有 MVCC 旧版本可见性 |
+| 分类设置/分类映射 | `video_categories`、`system_categories`、`site_category_links`、`site_remote_categories` | 主表分桶期间继续处理；分类投影构建与发布时短暂排队；`refresh_remote_source_counts` 换表后重算 |
+| 隐藏禁用站点/分类 | `hidden_videos` + 内存缓存 | swap 时清空并重绑 FK；失效缓存，后台刷新；刷新前用列表内联过滤兜底 |
+| 首页推荐 | `recommended_videos.aggregated_video_id` | 保留正式表；发布事务内按新影子表原子重建，不能暴露旧 ID 卡片 |
+| 收藏/播放进度/下载 | `favorites/play_progress/download_tasks.video_id` FK | 用户已接受清除旧聚合 ID 关联的收藏/进度；下载记录和文件保留，`video_id` 置空 |
 | 探索/关系图 | `/api/discovery/related/{id}`、`meta/{id}`、前端缓存 id | 换表后旧 id 失效；详情元信息已走稳定键；需要前端缓存失效/刷新，过期 id 优雅降级 |
-| TMDB 补全/扫描 | `video_id` 参数与 scan `after_id` cursor；`work_key` 元数据 | `work_key` 稳定；扫描必须暂停并重置/按新表重新开始；按需补全不依赖 id 稳定；miss/ext id 字段允许陈旧 |
+| TMDB 补全/扫描 | `video_id` 参数与 scan `after_id` cursor；`work_key` 元数据 | `work_key` 稳定；保留单调递增序列时按新 ID 范围验证 cursor，不默认从 0 重扫；按需补全不依赖 id 稳定 |
 | 聚合 worker / dirty | `aggregated_dirty_titles`、`_aggregated_advisory_guard` | 重建全程暂停消费（跨重启也要暂停）；爬虫/补全等继续登记；swap 后排空；否则重建期间净变更会丢 |
 | 爬虫/补全/清理/过滤清理/删站 | 写 `video_cache`、登记 dirty；写站点/远程分类 | 正常允许；并发改动靠 dirty + swap 后 worker 补齐；删站/远端分类清理需要在收尾清理影子孤儿引用 |
 | 站点健康/维护调度/运维页 | 写 `site_probe_logs`、`crawler_stats` 等，不写聚合 | 不受数据结构影响；DB 负载会上升；rebuild 可作为维护任务/脚本提供状态与取消 |
-| 分类远端刷新 API/爬虫快照 | `site_remote_categories` 增删改 | 重建期间需要等待/收尾清理 shadow `remote_category_id`；分类队列和影子 `video_categories_next` 不能引用已删分类 |
+| 分类远端刷新 API/爬虫快照 | `site_remote_categories` 增删改 | 可在主表分桶期间继续；分类投影阶段按最新挂载构建，收尾清理已删除的 site/remote 引用 |
 | `audit_aggregated.py` / 维护脚本 | 依赖聚合表不变量 | swap 后必须再跑并全 0；`rebuild_aggregated.py`、`normalize_years.py` 走新入口；旧脚本兼容 CLI 输出 |
 | 序列/索引/启动迁移 | `_ensure_pg_trgm_indexes` 等启动 `CREATE INDEX IF NOT EXISTS` | 影子索引必须用正式名字克隆/改名，否则重启会建重复索引；序列先解绑归属再 drop 旧表 |
 | 数据库存储/WAL | 影子表 + 索引 | 构建期间接近双份聚合表占用；需要预估磁盘；完成后 drop 旧表回收 |
@@ -278,41 +318,41 @@ swap 是一个**短事务**：
 
 ## 5. 需要实现/改造的代码点
 
-1. 新增 rebuild 状态与影子表构建/换表服务（替代 `_rebuild_aggregated_tables_pg` 的
-   无 `commit` 路径/`refresh_aggregated_view` 全量分支），保留对外入口语义。
-2. 完整索引/约束克隆与校验清单；换表事务、序列归属、入向外键处理。
-3. 持久化 rebuild 状态 + 聚合 worker 的“重建中不消费”判定（含启动恢复）。
-4. 分类队列 worker、分类 CRUD、hidden 后台刷新、TMDB 扫描的暂停/等待判定。
-5. 影子表收尾清理（site/remote 引用、孤儿视频、`source_count`、远端计数）。
-6. 前端 aggregation generation / IndexedDB 缓存失效策略（或等价的服务端版本号机制）。
-7. `scripts/rebuild_aggregated.py` / `normalize_years.py` 适配新流程、进度输出；
+1. 将重建接入现有 `maintenance_jobs` 任务状态/进度/取消/历史 API；新增每桶持久化状态与 lease recovery。
+2. 新增影子表构建/换表服务，替代 `refresh_aggregated_view` 的全量重建分支；保留 CLI 兼容入口。
+3. 明确维护索引 DDL 清单并比对 `pg_get_indexdef`；统一 `COLLATE "C"` 的分组键、唯一索引和测试 fixture。
+4. 持久化 rebuild 状态 + 聚合 worker 的“重建中不消费”判定（含启动恢复）；dirty 写入仍与缓存变更同事务。
+5. 分类投影阶段短锁协调；hidden 延用后台刷新与内联过滤；推荐表改为发布事务内原子更新。
+6. 影子表收尾清理（site/remote 引用、孤儿视频、`source_count`、远端计数）。
+7. 前端 aggregation generation / IndexedDB 缓存失效策略（或等价的服务端版本号机制）。
+8. `scripts/rebuild_aggregated.py` / `normalize_years.py` 适配新流程、进度输出；
    `audit_aggregated.py` 纳入重建后验收。
-8. 测试与回归：见第 6 节。
+9. 明确列出此任务清理的收藏/进度数据；不得删除 `video_cache`、站点配置或下载文件。
+10. 测试与回归：见第 6 节。
 
 ## 6. 验收标准与测试计划（实现后）
 
 - 功能回归：
   - 重建期间首页/列表/搜索/详情/播放可用（返回旧表数据），swap 后返回新数据；
-  - 收藏/进度/下载记录不因重建异常消失（title/year 行保留，video_id 允许为 NULL）；
+  - 数据清理范围准确：只按任务说明清理被接受的收藏/进度关联数据，不误删 `video_cache`、站点配置、下载任务或文件；
   - hidden/categories/recommended 与新聚合表一致；列表不出现禁用站点/分类；
-  - 分类挂载队列在重建后正确重算；重建期间提交的挂载任务不丢；
+  - 分类挂载队列在分桶期间可继续处理；投影阶段排队的任务不丢，并在发布后正确重算；
   - 爬虫/清理/过滤清理在重建期间继续写入，swap 后 dirty 被 worker 排空，最终聚合与
     cache 一致（`audit_aggregated.py` 全 0）；
-  - 重建期间/之后 TMDB 扫描按约定暂停/重启，不出现按旧 id 的错误续跑；
+  - 保持序列单调递增时，TMDB 扫描 cursor 不错误跳过新 ID；已补全条目按 `work_key` 幂等跳过；
   - 前端 stale id 的 detail/related 请求有确定降级行为，不误报“视频不存在”。
 - 故障测试：桶中途杀进程后重启续跑；swap 前后崩溃恢复；rebuild 期间 SQL 错误回滚
   不影响旧表；并发运行 crawl/cleanup/site delete/category job 的压力场景。
 - 数据校验：videos/sources 数量、唯一约束、孤儿、source_count、FK 校验；
   `audit_aggregated.py` 所有指标为 0；启动后重复运行不产生重复索引/序列错误。
-- 性能：在真实数据副本上记录各阶段耗时与 WAL/表膨胀；与当前 24 分钟基线比较；
-  调桶数与 `maintenance_work_mem` 后给出实测。
+- 性能：在真实数据副本上记录各阶段耗时、WAL、IO、磁盘峰值、锁等待、dirty backlog，以及首页/搜索 p95；
+  与当前 24 分钟基线比较。目标：全量重建至少快 20% 或明确证明瓶颈不在索引维护；分类写入等待不超过 1 分钟；
+  重建期间接口无超时，p95 相对空闲基线退化不超过 15%。阈值是首轮验收目标，需在副本压测后确认。
 
 ## 7. 待定/确认项
 
-1. 重建通过维护任务/运维接口触发还是仍主要用于脚本？是否需要前端进度/取消面板。
-2. 旧表是否短暂保留作备份（占用磁盘）还是 swap 后直接清理。
-3. 重建期间分类 CRUD、分类挂载、站点删除等写操作的策略：等待重建结束（浏览器提示），
-   还是允许排队到重建后执行；避免长期后台耦合。
-4. 前端 stale `aggregated_videos.id` 的处理方式（generation bump 清理 IndexedDB，
-   还是 Explore 相关接口接受 title/year 兜底）。
-5. 具体桶目标行数/默认桶数（以真实库压测后确定）。
+1. 已定：通过现有维护任务页触发并显示进度/取消；CLI 入口保留。
+2. 已定：成功 swap 后直接删除旧聚合表，不默认留备份；需要临时备份时另行估算磁盘。
+3. 已定：站点/采集写入可在分桶期间继续登记 dirty；分类挂载/CRUD 只在分类投影与 swap 阶段短暂排队。
+4. 已定：swap 后 bump generation 并清理前端聚合缓存；旧 ID 接口需优雅降级。
+5. 待定：具体桶目标行数/默认桶数及实际收益，以真实库副本压测决定。
