@@ -547,6 +547,7 @@ export type MaintenanceKind =
   | "crawl.incremental"
   | "detail.fill"
   | "cache.cleanup"
+  | "aggregation.rebuild"
   | "site.bootstrap"
   | "site.discover";
 

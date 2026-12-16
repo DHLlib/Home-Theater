@@ -445,7 +445,7 @@ class FillVideolistResponse(BaseModel):
 
 MaintenanceKind = Literal[
     "crawl.full", "crawl.incremental", "detail.fill", "cache.cleanup",
-    "site.bootstrap", "site.discover"
+    "aggregation.rebuild", "site.bootstrap", "site.discover"
 ]
 MaintenanceState = Literal[
     "queued", "waiting", "running", "done", "partial", "failed",

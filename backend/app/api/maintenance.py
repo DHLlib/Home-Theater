@@ -39,7 +39,13 @@ router = APIRouter(prefix="/maintenance", tags=["maintenance"])
 
 # 可通过 API 提交的维护任务类型
 SUBMITTABLE_KINDS = frozenset(
-    {"crawl.full", "crawl.incremental", "detail.fill", "cache.cleanup"}
+    {
+        "crawl.full",
+        "crawl.incremental",
+        "detail.fill",
+        "cache.cleanup",
+        "aggregation.rebuild",
+    }
 )
 
 
@@ -97,6 +103,22 @@ def _build_handler(kind: str, body: MaintenanceJobCreate):
             return await videos_cleanup.run_cleanup_managed(site_id, dry_run, speed, ctx)
 
         return _cleanup
+
+    if kind == "aggregation.rebuild":
+
+        async def _aggregation_rebuild(ctx: JobContext):
+            from app.db import async_session_factory
+            from app.services.catalog.aggregation_rebuild import (
+                run_aggregation_rebuild,
+            )
+
+            return await run_aggregation_rebuild(
+                ctx.progress,
+                ctx.cancel_event,
+                db_factory=async_session_factory,
+            )
+
+        return _aggregation_rebuild
 
     from app.services.operations import scheduler
 

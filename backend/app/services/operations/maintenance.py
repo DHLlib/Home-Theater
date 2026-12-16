@@ -5,7 +5,7 @@
 - 每次状态 / 进度变化写 DB（进度按 MAINTENANCE_PROGRESS_FLUSH_SECONDS 节流，
   终态必写），并通过 maintenance_events 频道推 maintenance_progress 事件；
   事件 payload 只有轻量字段，前端收到后拉快照，丢事件不会永久 loading。
-- 去重：crawl.full / detail.fill / cache.cleanup 全局同类型去重，
+- 去重：crawl.full / detail.fill / cache.cleanup / aggregation.rebuild 全局同类型去重，
   crawl.incremental 按 (kind, site_id) 去重。活动 key 在第一个 await 之前
   同步预留，两个并发 submit 不会都创建任务。
 - 取消是合作式的：cancel_event 置位 + DB 落 cancel_requested，执行器在
@@ -41,7 +41,9 @@ TERMINAL_STATES = ("done", "partial", "failed", "skipped", "cancelled", "interru
 # handler 允许自报的终态（cancelled / interrupted 由协调器决定，不接受自报）
 HANDLER_STATES = ("done", "partial", "failed", "skipped", "waiting")
 # 全局同类型去重（不区分 site_id）；crawl.incremental 按 (kind, site_id) 去重
-GLOBAL_DEDUP_KINDS = frozenset({"crawl.full", "detail.fill", "cache.cleanup"})
+GLOBAL_DEDUP_KINDS = frozenset(
+    {"crawl.full", "detail.fill", "cache.cleanup", "aggregation.rebuild"}
+)
 
 JobHandler = Callable[["JobContext"], Awaitable[dict | None]]
 

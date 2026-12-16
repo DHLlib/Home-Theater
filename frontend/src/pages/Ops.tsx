@@ -306,8 +306,11 @@ export default function Ops() {
   const fullActive = globalActiveJob("crawl.full", jobs);
   const fillActive = globalActiveJob("detail.fill", jobs);
   const cleanupActive = globalActiveJob("cache.cleanup", jobs);
+  const rebuildActive = globalActiveJob("aggregation.rebuild", jobs);
   const cleanupBusy =
     Boolean(cleanupActive) || startingKind === "cache.cleanup";
+  const rebuildBusy =
+    Boolean(rebuildActive) || startingKind === "aggregation.rebuild";
 
   const askConfirm = (next: ConfirmState) => setConfirm(next);
 
@@ -332,6 +335,16 @@ export default function Ops() {
           dry_run: cleanupDryRun,
           speed,
         }),
+    });
+  };
+  const askRebuild = () => {
+    askConfirm({
+      title: "重建聚合表",
+      message:
+        "会从 video_cache 重新聚合视频和来源。构建期间旧数据继续可读，换表后聚合 ID 会更换；收藏/进度的聚合关联会被清空（标题/年份保留）。是否继续？",
+      confirmText: "开始重建",
+      danger: true,
+      onConfirm: () => startJob("aggregation.rebuild"),
     });
   };
   const askCancel = (job: MaintenanceJob) => {
@@ -518,6 +531,14 @@ export default function Ops() {
       },
     },
     {
+      key: "aggregation-rebuild",
+      label: rebuildBusy ? "聚合重建中…" : "重建聚合表",
+      onClick: () => {
+        setShowMobileMore(false);
+        askRebuild();
+      },
+    },
+    {
       key: "probe",
       label: probeBusy
         ? `批量检测（${probeProgress.done}/${probeProgress.total}）`
@@ -664,6 +685,18 @@ export default function Ops() {
               disabled={sitesUnavailable}
               onStart={askCleanup}
             />
+            <button
+              type="button"
+              className="ops-btn"
+              disabled={rebuildBusy}
+              onClick={askRebuild}
+            >
+              {rebuildActive?.state === "waiting"
+                ? "聚合重建等待中…"
+                : rebuildBusy
+                  ? "聚合重建中…"
+                  : "重建聚合表"}
+            </button>
             <button
               type="button"
               className="ops-icon-btn ops-more ops-header-more"

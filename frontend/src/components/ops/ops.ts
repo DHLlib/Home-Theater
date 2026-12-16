@@ -12,6 +12,7 @@ export const KIND_LABEL: Record<MaintenanceKind, string> = {
   "crawl.incremental": "增量刮削",
   "detail.fill": "videolist 补全",
   "cache.cleanup": "失效资源清理",
+  "aggregation.rebuild": "聚合表重建",
   "site.bootstrap": "新站初始化",
   "site.discover": "站点探测",
 };
@@ -40,6 +41,7 @@ export const KIND_OPTIONS: MaintenanceKind[] = [
   "crawl.incremental",
   "detail.fill",
   "cache.cleanup",
+  "aggregation.rebuild",
 ];
 
 export function kindLabel(kind: MaintenanceKind | string): string {
@@ -340,6 +342,25 @@ export function jobBrief(job: MaintenanceJob): string {
       if ((cleanup.pending ?? 0) > 0) parts.push(`待确认 ${formatNumber(cleanup.pending)}`);
       return parts.join(" · ");
     }
+  }
+  if (job.kind === "aggregation.rebuild") {
+    const phase = typeof details.phase === "string" ? details.phase : "";
+    const labels: Record<string, string> = {
+      preparing: "准备中",
+      buckets: "构建中",
+      videos: "视频分桶",
+      videos_indexes: "视频索引",
+      sources: "来源分桶",
+      finalize: "收尾校验",
+      swap: "切换新表",
+      done: "已完成",
+    };
+    const parts = [labels[phase] ?? (phase || "重建中")];
+    if (details.buckets != null) parts.push(`桶 ${details.buckets}`);
+    if (typeof details.videos === "number") {
+      parts.push(`视频 ${formatNumber(details.videos)}`);
+    }
+    return parts.join(" · ");
   }
   if (job.state === "interrupted") return "服务重启，任务中断";
   if (job.kind === "crawl.full" && job.state === "done") return "全部站点完成";
