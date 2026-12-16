@@ -30,6 +30,10 @@ from app.schemas import (
     FailedSource,
     SourceRef,
 )
+from app.services.catalog.aggregation_queue import (
+    mark_dirty_titles,
+    notify_aggregation_dirty,
+)
 from app.services.catalog.aggregator import (
     normalize_title,
 )
@@ -147,11 +151,22 @@ async def _detail_refresh_bg(
         play_raw = item.get("play_url_raw") or ""
         if not play_raw:
             return
+        source_title = item.get("title") or ""
+        norm_title = normalize_title(source_title)
         async with async_session_factory() as db:
+            existing = (
+                await db.execute(
+                    select(VideoCache.id, VideoCache.norm_title).where(
+                        VideoCache.site_id == site_id,
+                        VideoCache.original_id == original_id,
+                    )
+                )
+            ).first()
             stmt = insert_cls(VideoCache).values(
                 site_id=site_id,
                 original_id=original_id,
-                title=item.get("title", ""),
+                title=source_title,
+                norm_title=norm_title,
                 year=item.get("year"),
                 poster_url=item.get("poster_url"),
                 intro=item.get("intro"),
@@ -172,8 +187,19 @@ async def _detail_refresh_bg(
                     "has_detail": True,
                 },
             )
+            if existing is not None and not existing[1] and norm_title:
+                # 修复历史详情缓存写入留下的 NULL norm_title，并让聚合重算这条来源。
+                await db.execute(
+                    VideoCache.__table__.update()
+                    .where(VideoCache.id == existing[0])
+                    .values(norm_title=norm_title)
+                )
             await db.execute(stmt)
+            if (existing is None or not existing[1]) and norm_title:
+                await mark_dirty_titles(db, [norm_title])
             await db.commit()
+            if (existing is None or not existing[1]) and norm_title:
+                notify_aggregation_dirty()
         logger.info(
             "detail_cache_refreshed site=%s original_id=%s", site_name, original_id
         )
@@ -488,11 +514,21 @@ async def video_detail(
     pending = [d for d in sources if d.get("episodes")]
     await _normalize_pending_episode_suffixes(pending, title=req.title)
 
-    # 统一写入缓存（upsert）
+    # 统一写入缓存（upsert），并登记受影响的聚合标题。
+    dirty_titles: set[str] = set()
     for entry in cache_entries:
+        title = entry.get("title") or ""
+        norm_title = normalize_title(title)
+        entry["norm_title"] = norm_title
+        if norm_title:
+            dirty_titles.add(norm_title)
+        old = cache_map.get((entry["site_id"], entry["original_id"]))
+        if old is not None and old.norm_title:
+            dirty_titles.add(old.norm_title)
         stmt = insert_cls(VideoCache).values(**entry)
         set_ = {
             "title": entry["title"],
+            "norm_title": norm_title,
             "year": entry["year"],
             "poster_url": entry["poster_url"],
             "intro": entry["intro"],
@@ -517,8 +553,10 @@ async def video_detail(
         )
         await db.execute(stmt)
     if cache_entries:
+        await mark_dirty_titles(db, sorted(dirty_titles))
         await db.commit()
         await _evict_video_cache_overflow(db)
+        notify_aggregation_dirty()
 
     elapsed = time.monotonic() - start
     logger.info(

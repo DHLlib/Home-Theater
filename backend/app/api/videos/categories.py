@@ -21,14 +21,25 @@ from app.models import (
 from . import common
 from .common import _CATEGORY_STATS_TTL, _hidden_video_filter
 from app.services.catalog.video_query import hidden_keep_clauses
+from app.services.catalog.aggregation_queue import (
+    mark_dirty_titles,
+    notify_aggregation_dirty,
+)
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 
 
 @router.delete("/cache")
 async def clear_video_cache(db: AsyncSession = Depends(get_db)):
+    titles = (
+        await db.execute(select(VideoCache.norm_title).distinct())
+    ).scalars().all()
     result = await db.execute(delete(VideoCache))
+    if titles:
+        await mark_dirty_titles(db, titles)
     await db.commit()
+    if titles:
+        notify_aggregation_dirty()
     return {"deleted": result.rowcount}
 
 @router.get("/categories/stats")

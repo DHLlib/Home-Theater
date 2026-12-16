@@ -7,10 +7,14 @@ import logging
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import select
 
 from app.api.videos import detail as detail_module
+from app.api.videos.categories import clear_video_cache
 from app.db import get_db
-from app.models import Site, VideoCache, _utcnow
+from app.models import AggregatedDirtyTitle, Site, VideoCache, _utcnow
+from app.services.catalog.aggregator import normalize_title
+from conftest import async_session_factory
 
 
 class _FakeSourceClient:
@@ -188,6 +192,156 @@ async def test_empty_sources_falls_back_to_video_cache(db_session, monkeypatch):
     assert body["sources"][0]["original_id"] == "cached-1"
     assert len(body["sources"][0]["episodes"]) == 1
     assert body["failed_sources"] == []
+
+
+async def test_detail_cache_write_sets_norm_and_marks_dirty(db_session):
+    await _add_site(db_session, 1, "缓存站")
+    await db_session.commit()
+    _FakeSourceClient.behavior = {
+        1: {
+            "items": [
+                {
+                    "title": "测试片【影视解说】",
+                    "year": 2024,
+                    "play_url_raw": "第1集$https://media.test/1.m3u8$m3u8",
+                }
+            ]
+        }
+    }
+
+    response = await _post_detail(
+        db_session,
+        {
+            "title": "测试片",
+            "year": 2024,
+            "sources": [{"site_id": 1, "original_id": "new-1"}],
+        },
+    )
+    assert response.status_code == 200
+    row = (
+        await db_session.execute(
+            select(VideoCache).where(
+                VideoCache.site_id == 1,
+                VideoCache.original_id == "new-1",
+            )
+        )
+    ).scalar_one()
+    assert row.norm_title == normalize_title("测试片【影视解说】") == "测试片"
+    dirty = set(
+        (
+            await db_session.execute(select(AggregatedDirtyTitle.norm_title))
+        ).scalars().all()
+    )
+    assert "测试片" in dirty
+
+
+async def test_detail_cache_update_marks_old_and_new_norm_dirty(db_session):
+    await _add_site(db_session, 1, "缓存站")
+    db_session.add(
+        VideoCache(
+            site_id=1,
+            original_id="upd-1",
+            title="旧片名",
+            norm_title="旧片名",
+            year=2024,
+            cached_at=_utcnow(),
+        )
+    )
+    await db_session.commit()
+    _FakeSourceClient.behavior = {
+        1: {
+            "items": [
+                {
+                    "title": "新片名【影视解说】",
+                    "year": 2025,
+                    "play_url_raw": "第1集$https://media.test/1.m3u8$m3u8",
+                }
+            ]
+        }
+    }
+
+    response = await _post_detail(
+        db_session,
+        {
+            "title": "旧片名",
+            "year": 2024,
+            "sources": [{"site_id": 1, "original_id": "upd-1"}],
+        },
+    )
+    assert response.status_code == 200
+    row = (
+        await db_session.execute(
+            select(VideoCache).where(VideoCache.original_id == "upd-1")
+        )
+    ).scalar_one()
+    assert row.title == "新片名【影视解说】"
+    assert row.norm_title == "新片名"
+    dirty = set(
+        (
+            await db_session.execute(select(AggregatedDirtyTitle.norm_title))
+        ).scalars().all()
+    )
+    assert "旧片名" in dirty and "新片名" in dirty
+
+
+async def test_detail_background_refresh_marks_new_cache_row_dirty(
+    db_session, monkeypatch
+):
+    await _add_site(db_session, 1, "后台站")
+    await db_session.commit()
+    monkeypatch.setattr(
+        detail_module, "async_session_factory", async_session_factory
+    )
+    _FakeSourceClient.behavior = {
+        1: {
+            "items": [
+                {
+                    "title": "后台片",
+                    "year": 2024,
+                    "play_url_raw": "第1集$https://media.test/bg.m3u8$m3u8",
+                }
+            ]
+        }
+    }
+    await detail_module._detail_refresh_bg(
+        1, "https://1.test", "后台站", "bg-1", (1, "bg-1")
+    )
+    async with async_session_factory() as db:
+        row = (
+            await db.execute(
+                select(VideoCache).where(VideoCache.original_id == "bg-1")
+            )
+        ).scalar_one()
+        assert row.norm_title == "后台片"
+        dirty = set(
+            (
+                await db.execute(select(AggregatedDirtyTitle.norm_title))
+            ).scalars().all()
+        )
+        assert "后台片" in dirty
+
+
+async def test_clear_video_cache_marks_dirty_titles(db_session):
+    await _add_site(db_session, 1, "缓存站")
+    db_session.add(
+        VideoCache(
+            site_id=1,
+            original_id="clr-1",
+            title="待清片",
+            norm_title="待清片",
+            year=2024,
+        )
+    )
+    await db_session.commit()
+
+    result = await clear_video_cache(db_session)
+    assert result["deleted"] == 1
+    dirty = set(
+        (
+            await db_session.execute(select(AggregatedDirtyTitle.norm_title))
+        ).scalars().all()
+    )
+    assert "待清片" in dirty
 
 
 async def test_unparsable_play_url_reports_parse_failure(db_session):
