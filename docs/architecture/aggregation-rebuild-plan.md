@@ -1,6 +1,6 @@
 # 聚合表全量重建：影子表 + 分桶 + 原子换表（方案）
 
-> 状态：方案评审中（2026-12-16，未实现；按个人项目的数据清理接受度及代码评审修订）
+> 状态：已实现（2026-12-16；测试库验证通过，待真实库副本压测/合并）
 > 适用代码：`backend/app/services/catalog/aggregator.py`、`backend/scripts/rebuild_aggregated.py`、`backend/app/main.py`、`backend/app/api/videos/*`、`backend/app/api/category_settings.py`、`backend/app/services/catalog/video_category_projection.py`、`backend/app/services/enrichment/service.py`
 
 ## 1. 背景与现状
@@ -356,3 +356,48 @@ swap 是一个**短事务**：
 3. 已定：站点/采集写入可在分桶期间继续登记 dirty；分类挂载/CRUD 只在分类投影与 swap 阶段短暂排队。
 4. 已定：swap 后 bump generation 并清理前端聚合缓存；旧 ID 接口需优雅降级。
 5. 待定：具体桶目标行数/默认桶数及实际收益，以真实库副本压测决定。
+
+## 8. 实现落地备注（2026-12-16）
+
+实现代码：`backend/app/services/catalog/aggregation_rebuild.py`、`backend/app/main.py`、
+`backend/app/services/catalog/aggregator.py`、`backend/app/services/catalog/aggregation_queue.py`、
+`backend/app/api/maintenance.py`、`backend/app/api/system_categories.py`、
+`backend/app/api/videos/common.py`、`backend/scripts/rebuild_aggregated.py`、
+`backend/scripts/normalize_years.py`。
+
+- 默认参数：每桶目标 100,000 条 `video_cache` 行，最多 64 桶；重建状态/心跳存
+  `app_config`，聚合 advisory lock 仍是跨进程主互斥；换表后 `aggregation_generation`
+  自增，供其他进程的隐藏投影缓存感知。
+- **与 3.3 的差异**：旧聚合表在 swap 事务内直接 `DROP`（PostgreSQL 元数据操作，不扫行），
+  以在同一事务中原子释放正式索引/约束名；没有采用“提交后再延迟 drop”。影子表在换表前已建好
+  全部索引/约束，旧表只有数据与旧索引，drop 是事务内短操作。若真实库上实测该 drop 明显拉长
+  swap 锁，再改成“旧表改名 + 索引改名，提交后异步 drop”的折中路径。
+- **与 3.6 的差异**：桶边界/阶段进度会持久化，单桶提交可限制失败面；但用户取消、换表前失败或
+  进程退出后，当前实现选择清理影子表与状态并恢复聚合 worker，不保留半成品做跨进程断点续跑
+  （避免 worker 长期停摆；租约恢复走“丢弃”分支）。如需要跨进程 resume，可在此状态结构上
+  增加 paused 状态与全量重放保护后再开启。
+- **hidden_videos**：发布时清空并重绑 FK，不建影子表；聚合重建成功后在进程内失效缓存，
+  同时 `aggregation_generation` 变化会让其他进程（例如 CLI 触发的重建）在下次隐藏过滤时
+  自动失效并走内联过滤，因此 CLI 与后台维护任务都不会读到“旧 fresh 标记 + 空表”。
+- **TMDB**：使用与旧表相同的 `aggregated_videos_id_seq`，序列保持单调；旧扫描 cursor 重新
+  扫描新 id 时按 `work_key` 幂等跳过，未暂停扫描。
+- **前端**：`/api/discovery/related/{old_id}` 返回 404 时 Explore 会清掉旧选择并提示重新搜索，
+  关联请求改为 silent，避免聚合重建时旧页面弹误导性“视频不存在” toast；详情元信息已走
+  `title + year` 稳定键。
+- **唯一索引**：启动迁移把 `uix_aggregated_videos_norm_year` 换成
+  `COLLATE "C"` 定义，与分组 SQL/测试 fixture/main.py 建索引语句一致；影子 sources 回连改
+  为 `COALESCE(year, -1)` + `COLLATE "C"`，避免 `IS NOT DISTINCT FROM` 回连退化。
+- **真实数据副本压测（2026-12-16）**：用独立库 `home_theater_rebuild_bench` 恢复
+  `video_cache` 1,618,610 行、33 站及分类配置；旧聚合表为空时首次重建 **326.4s**；
+  随后在旧聚合表已填满的情况下再跑一次 **272.5s**（含旧表 drop 与完整 swap）。
+  本次 17 桶（每桶目标 10 万行）：视频分桶约 46–57s，视频索引约 75–82s，
+  来源分桶约 67–102s，来源索引/校验约 55–65s，分类投影 + 换表约 19s，
+  其中 swap 约 1.6s。结果
+  videos=409,327、sources=1,618,610、categories=332,550、recommended=15；
+  `audit_aggregated.py` 所有一致性指标为 0。原 24 分钟基线在旧实现上测得，新实现
+  在此副本环境已大幅低于该基线；共读/API p95、WAL/磁盘峰值尚未单独采样。
+  同快照对照：生产旧表为 videos=409,116 / sources=1,618,292，而 `video_cache` 有
+  1,618,610 行（`aggregated_dirty_titles` 当时为 0）；副本重建得到 409,327 /
+  1,618,610，说明旧聚合表确实少了 318 条来源，清表重建可以从本地 cache 修复。
+  当前验证还包括测试库的新重建回归（8 个）、聚合/维护/分类/隐藏/探索既有测试和
+  前端 typecheck/vitest/build。
