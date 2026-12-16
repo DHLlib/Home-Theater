@@ -16,6 +16,7 @@ from app.api.videos import (
 )
 from app.db import get_db
 from app.models import SiteCategoryLink, SystemCategory, VideoCategory
+from app.services.catalog.video_category_projection import acquire_projection_lock
 from app.schemas import (
     SystemCategoryCreate,
     SystemCategoryOut,
@@ -98,6 +99,7 @@ async def create_system_category(
     db: AsyncSession = Depends(get_db),
 ):
     """新增系统分类；只支持大类（parent_id=None）和小类（父级必须是大类）。"""
+    await acquire_projection_lock(db)
     name = (body.name or "").strip()
     if not name:
         raise validation_error("分类名不能为空")
@@ -143,6 +145,7 @@ async def update_system_category(
     db: AsyncSession = Depends(get_db),
 ):
     """改名 / 调序 / 启停。改名会同步视频级分类；挂载关系按 id 保留。"""
+    await acquire_projection_lock(db)
     cat = await db.get(SystemCategory, cat_id)
     if not cat:
         raise category_not_found(str(cat_id))
@@ -216,6 +219,7 @@ async def delete_system_category(
 
     不做迁移：相关远程分类回到未挂载，相关视频直接置为未分类，不重新投票。
     """
+    await acquire_projection_lock(db)
     cat = await db.get(SystemCategory, cat_id)
     if not cat:
         raise category_not_found(str(cat_id))

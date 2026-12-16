@@ -121,6 +121,7 @@ _hidden_refresh_lock = asyncio.Lock()
 _hidden_refresh_task: asyncio.Task | None = None
 _hidden_stale = True
 _hidden_backoff_until = 0.0
+_hidden_generation: int | None = None
 
 _HIDDEN_NEEDED_SQL = text(
     """
@@ -178,6 +179,29 @@ def _mark_hidden_refreshed() -> None:
     _hidden_backoff_until = 0.0
 
 
+async def _sync_hidden_generation(db: AsyncSession) -> None:
+    """换表进程可能是 CLI：用持久化 generation 让其他进程的缓存随之失效。"""
+    global _hidden_generation, _hidden_cache, _hidden_stale
+    raw = await db.scalar(
+        text(
+            "SELECT value FROM app_config "
+            "WHERE key = 'aggregation_generation'"
+        )
+    )
+    try:
+        current = int(raw)
+    except (TypeError, ValueError):
+        current = 0
+    if _hidden_generation is None:
+        _hidden_generation = current
+        return
+    if current != _hidden_generation:
+        _hidden_generation = current
+        _hidden_cache = None
+        _hidden_stale = True
+        _schedule_hidden_refresh(0.0)
+
+
 def _hidden_projection_is_fresh() -> bool:
     return bool(
         _hidden_cache is not None
@@ -193,7 +217,7 @@ async def refresh_hidden_videos() -> None:
     - 被聚合的级联删除短暂锁住时按 lock_timeout 让位并重试；
     - 获取锁前后都检查新鲜度，排队等待者不得重复执行全量重建。
     """
-    global _hidden_backoff_until
+    global _hidden_backoff_until, _hidden_generation
 
     if _hidden_projection_is_fresh():
         return
@@ -216,7 +240,17 @@ async def refresh_hidden_videos() -> None:
                         hidden_rows = await hidden_db.scalar(
                             text("SELECT count(*) FROM hidden_videos")
                         )
+                    generation_raw = await hidden_db.scalar(
+                        text(
+                            "SELECT value FROM app_config "
+                            "WHERE key = 'aggregation_generation'"
+                        )
+                    )
                     await hidden_db.commit()
+                try:
+                    _hidden_generation = int(generation_raw)
+                except (TypeError, ValueError):
+                    _hidden_generation = 0
                 _mark_hidden_refreshed()
                 logger.info(
                     "隐藏集合重建完成: rows=%d elapsed=%.2fs",
@@ -283,6 +317,7 @@ async def _hidden_video_filter(db: AsyncSession) -> bool:
     """
     global _hidden_cache
 
+    await _sync_hidden_generation(db)
     disabled_ids = await _disabled_site_ids(db)
     disabled_categories = bool(
         await db.scalar(

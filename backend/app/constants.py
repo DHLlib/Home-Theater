@@ -123,6 +123,19 @@ AGGREGATION_DIRTY_MARK_BATCH_SIZE = 2000      # 单条 INSERT 登记的标题数
 AGGREGATION_WORKER_POLL_SECONDS = 30.0        # 无待办时的兜底轮询间隔（秒）
 AGGREGATION_WORKER_RETRY_SECONDS = 10.0       # 刷新被阻塞/失败后的重试间隔（秒）
 
+# 全量重建：影子表分桶 + 原子换表
+AGGREGATION_REBUILD_BUCKET_TARGET_ROWS = 100_000  # 每桶约多少条 video_cache 行
+AGGREGATION_REBUILD_MAX_BUCKETS = 64              # 桶数上限
+AGGREGATION_REBUILD_HEARTBEAT_SECONDS = 30.0      # 重建任务心跳间隔
+AGGREGATION_REBUILD_LEASE_SECONDS = 180.0         # 心跳超过该时长视为进程失联
+AGGREGATION_REBUILD_STATE_KEY = "aggregation_rebuild_state"
+AGGREGATION_GENERATION_KEY = "aggregation_generation"
+AGGREGATION_REBUILD_LOCK_TIMEOUT = "5s"           # swap 等待并发读/隐藏刷新释放锁的时间
+AGGREGATION_REBUILD_SWAP_ATTEMPTS = 5
+AGGREGATION_REBUILD_SWAP_RETRY_SECONDS = 2.0
+VIDEO_CACHE_NORM_TITLE_VERSION_KEY = "video_cache_norm_title_version"
+VIDEO_CACHE_NORM_TITLE_VERSION = "2026-12-16"
+
 # 站点维护调度：给 next_health_at/next_check_at 加随机量，避免全站同刻到期
 PROBE_JITTER_SECONDS = 30.0
 CHECK_JITTER_SECONDS = 30.0

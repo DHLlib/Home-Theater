@@ -146,6 +146,20 @@ async def run_aggregation_worker(db_factory) -> None:
                 await _wait_for_dirty(event, AGGREGATION_WORKER_POLL_SECONDS)
                 continue
             try:
+                from app.services.catalog.aggregation_rebuild import (
+                    rebuild_blocks_dirty,
+                )
+
+                if await rebuild_blocks_dirty(db_factory):
+                    await _wait_for_dirty(event, AGGREGATION_WORKER_RETRY_SECONDS)
+                    continue
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.exception("检查聚合重建状态失败")
+                await asyncio.sleep(AGGREGATION_WORKER_RETRY_SECONDS)
+                continue
+            try:
                 outcome = await process_dirty_titles(db_factory)
             except asyncio.CancelledError:
                 raise

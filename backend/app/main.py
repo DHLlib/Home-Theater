@@ -41,9 +41,9 @@ from app.services.sources.source_client import close_shared_clients
 from app.services.shared.tls import get_ssl_context
 from app.services.catalog.aggregator import (
     audit_stale_aggregate_sources,
+    ensure_video_cache_norm_titles_current,
     migrate_video_cache_norm_title,
     recover_pending_cleanup_titles,
-    refresh_aggregated_view,
     repair_orphan_aggregate_sources,
 )
 
@@ -326,7 +326,7 @@ async def _ensure_pg_trgm_indexes() -> None:
             await conn.execute(
                 text(
                     "CREATE UNIQUE INDEX IF NOT EXISTS uix_aggregated_videos_norm_year "
-                    "ON aggregated_videos (norm_title, (coalesce(year, -1)))"
+                    'ON aggregated_videos (norm_title COLLATE "C", (coalesce(year, -1)))'
                 )
             )
             # 按年份排序（sort=year）：必须与 ORDER BY year DESC NULLS LAST, id DESC
@@ -340,6 +340,45 @@ async def _ensure_pg_trgm_indexes() -> None:
         logger.info("pg_trgm 标题索引已就绪")
     except Exception as exc:
         logger.warning(f"创建 pg_trgm 标题索引失败: {exc}")
+
+
+async def _ensure_aggregated_unique_index_collation() -> None:
+    """唯一索引必须与聚合分组 SQL 一样使用 COLLATE "C" 比较 norm_title。"""
+    from sqlalchemy import text
+
+    log = logging.getLogger(__name__)
+    try:
+        async with engine.begin() as conn:
+            current = (
+                await conn.execute(
+                    text(
+                        "SELECT pg_get_indexdef("
+                        "to_regclass('uix_aggregated_videos_norm_year'))"
+                    )
+                )
+            ).scalar()
+            if current and 'COLLATE "C"' in str(current):
+                return
+            await conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS "
+                    "uix_aggregated_videos_norm_year_c_next "
+                    "ON aggregated_videos "
+                    '(norm_title COLLATE "C", (coalesce(year, -1)))'
+                )
+            )
+            await conn.execute(
+                text("DROP INDEX IF EXISTS uix_aggregated_videos_norm_year")
+            )
+            await conn.execute(
+                text(
+                    "ALTER INDEX uix_aggregated_videos_norm_year_c_next "
+                    "RENAME TO uix_aggregated_videos_norm_year"
+                )
+            )
+        log.info("聚合视频唯一索引已切换为 COLLATE \"C\" 比较")
+    except Exception:
+        log.exception("聚合视频唯一索引 collation 迁移失败")
 
 
 async def _ensure_progress_unique_index() -> None:
@@ -647,8 +686,10 @@ async def lifespan(app: FastAPI):
     await _ensure_video_cache_detail_failure_columns()
     await _ensure_recommended_video_id_column()
     await _ensure_pg_trgm_indexes()
+    await _ensure_aggregated_unique_index_collation()
     async with async_session_factory() as db:
         await migrate_video_cache_norm_title(db)
+    await ensure_video_cache_norm_titles_current(async_session_factory)
     await _init_default_categories()
 
     # 旧版 AppConfig 全局 JSON（crawler_state / site_maintenance_schedule）
@@ -672,7 +713,14 @@ async def lifespan(app: FastAPI):
                 if count.scalar_one() == 0:
                     logger = logging.getLogger(__name__)
                     logger.info("聚合中间表为空，启动后台重建")
-                    await refresh_aggregated_view(db)
+                    from app.services.catalog.aggregation_rebuild import (
+                        run_aggregation_rebuild,
+                    )
+
+                    result = await run_aggregation_rebuild(
+                        db_factory=async_session_factory
+                    )
+                    logger.info("启动全量重建结束: %s", result)
 
                 # 先重放清理恢复标记（删除缓存后未刷新聚合），
                 # 再补孤儿来源；两者都是幂等的后台兜底。

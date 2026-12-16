@@ -16,7 +16,11 @@ from sqlalchemy import bindparam, delete, desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.constants import NON_WORK_TITLE_PATTERN
+from app.constants import (
+    NON_WORK_TITLE_PATTERN,
+    VIDEO_CACHE_NORM_TITLE_VERSION,
+    VIDEO_CACHE_NORM_TITLE_VERSION_KEY,
+)
 from app.db import engine
 from app.services.catalog.category_links import backfill_video_categories
 from app.services.catalog.video_category_projection import (
@@ -26,6 +30,7 @@ from app.services.catalog.video_category_projection import (
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
+    AppConfig,
     CleanupRecoveryTitle,
     RecommendedVideo,
     Site,
@@ -355,6 +360,8 @@ async def sync_video_cache_norm_titles(
     不同结果。全量重建前先对齐，重建 SQL 才能直接用 vc.norm_title 分组。
     """
     fixed = 0
+    dirty_titles: set[str] = set()
+    title_cache: dict[str, str] = {}
     last_id = 0
     while True:
         rows = (
@@ -369,11 +376,15 @@ async def sync_video_cache_norm_titles(
             break
         last_id = rows[-1][0]
 
-        changes: list[tuple[int, str]] = []
+        changes: list[tuple[int, str, str | None]] = []
         for row_id, title, old_norm in rows:
-            new_norm = normalize_title(title or "")
+            raw_title = title or ""
+            new_norm = title_cache.get(raw_title)
+            if new_norm is None:
+                new_norm = normalize_title(raw_title)
+                title_cache[raw_title] = new_norm
             if new_norm != (old_norm or ""):
-                changes.append((row_id, new_norm))
+                changes.append((row_id, new_norm, old_norm))
         if not changes:
             continue
 
@@ -384,15 +395,63 @@ async def sync_video_cache_norm_titles(
                 "AS data(id, norm) WHERE vc.id = data.id"
             ),
             {
-                "ids": [row_id for row_id, _ in changes],
-                "norms": [norm for _, norm in changes],
+                "ids": [row_id for row_id, _norm, _old in changes],
+                "norms": [norm for _, norm, _old in changes],
             },
         )
+        # norm_title 是聚合分组键；规则变更导致存量键改写时，旧/新标题都要让增量
+        # worker 重算，否则已经写入的旧聚合组可能永远留在表里。
+        from app.services.catalog.aggregation_queue import mark_dirty_titles
+
+        for _row_id, new_norm, old_norm in changes:
+            if old_norm:
+                dirty_titles.add(old_norm)
+            if new_norm:
+                dirty_titles.add(new_norm)
+        if dirty_titles:
+            await mark_dirty_titles(db, sorted(dirty_titles))
+            dirty_titles.clear()
         await db.commit()
         fixed += len(changes)
 
     if fixed:
         logger.info("video_cache.norm_title 同步完成: %d 条", fixed)
+        try:
+            from app.services.catalog.aggregation_queue import notify_aggregation_dirty
+
+            notify_aggregation_dirty()
+        except Exception:  # noqa: BLE001
+            logger.warning("norm_title 迁移后通知聚合 worker 失败", exc_info=True)
+    return fixed
+
+
+async def ensure_video_cache_norm_titles_current(db_factory) -> int:
+    """按规则版本执行一次 norm_title 迁移；版本已对齐时不扫描全表。"""
+    async with db_factory() as db:
+        row = await db.get(AppConfig, VIDEO_CACHE_NORM_TITLE_VERSION_KEY)
+        if row is not None and row.value == VIDEO_CACHE_NORM_TITLE_VERSION:
+            return 0
+    async with db_factory() as db:
+        fixed = await sync_video_cache_norm_titles(db)
+        await db.execute(
+            text(
+                "INSERT INTO app_config (key, value, updated_at) "
+                "VALUES (:key, :value, now()) "
+                "ON CONFLICT (key) DO UPDATE SET "
+                "value = EXCLUDED.value, updated_at = now()"
+            ),
+            {
+                "key": VIDEO_CACHE_NORM_TITLE_VERSION_KEY,
+                "value": VIDEO_CACHE_NORM_TITLE_VERSION,
+            },
+        )
+        await db.commit()
+    if fixed:
+        logger.info(
+            "norm_title 版本迁移完成 version=%s 变更=%d",
+            VIDEO_CACHE_NORM_TITLE_VERSION,
+            fixed,
+        )
     return fixed
 
 
@@ -1023,82 +1082,78 @@ async def rebuild_aggregated_tables(db: AsyncSession) -> bool:
         return False
 
 
-async def rebuild_recommended_videos(db: AsyncSession) -> bool:
-    """轻量重建 recommended_videos 预计算推荐表。
+async def rebuild_recommended_videos_core(
+    db: AsyncSession, *, delete_existing: bool = True
+) -> int:
+    """在调用方事务内重算推荐表；不 commit，供换表事务和独立入口共用。"""
+    parent_result = await db.execute(
+        select(SystemCategory.name, SystemCategory.id)
+        .where(SystemCategory.parent_id.is_(None))
+        .where(SystemCategory.name.in_(["电影", "连续剧", "综艺", "动漫"]))
+    )
+    parent_info = {r[0]: r[1] for r in parent_result.all()}
+    parent_names = list(parent_info.keys())
+    if not parent_names:
+        logger.warning("未找到目标父分类，跳过推荐表重建")
+        if delete_existing:
+            await db.execute(delete(RecommendedVideo))
+        return 0
 
-    按父分类分批取 Top N，不再加载全表。
-    """
-    try:
-        logger.info("开始重建推荐中间表...")
-
-        # 获取目标父分类
-        parent_result = await db.execute(
-            select(SystemCategory.name, SystemCategory.id)
-            .where(SystemCategory.parent_id.is_(None))
-            .where(SystemCategory.name.in_(["电影", "连续剧", "综艺", "动漫"]))
+    child_result = await db.execute(
+        select(SystemCategory.name, SystemCategory.parent_id).where(
+            SystemCategory.parent_id.isnot(None)
         )
-        parent_info = {r[0]: r[1] for r in parent_result.all()}
-        parent_names = list(parent_info.keys())
-        if not parent_names:
-            logger.warning("未找到目标父分类，跳过推荐表重建")
-            return False
+    )
+    child_to_parent_id = {r[0]: r[1] for r in child_result.all()}
 
-        # 子分类 -> 父分类 ID 映射
-        child_result = await db.execute(
-            select(SystemCategory.name, SystemCategory.parent_id)
-            .where(SystemCategory.parent_id.isnot(None))
-        )
-        child_to_parent_id = {r[0]: r[1] for r in child_result.all()}
+    parent_child_names: dict[str, list[str]] = {p: [] for p in parent_names}
+    for child_name, parent_id in child_to_parent_id.items():
+        for pname, pid in parent_info.items():
+            if parent_id == pid:
+                parent_child_names[pname].append(child_name)
+                break
 
-        # 按父分类聚合子分类名
-        parent_child_names: dict[str, list[str]] = {p: [] for p in parent_names}
-        for child_name, parent_id in child_to_parent_id.items():
-            for pname, pid in parent_info.items():
-                if parent_id == pid:
-                    parent_child_names[pname].append(child_name)
-                    break
+    limits = {"电影": 6, "连续剧": 3, "综艺": 3, "动漫": 3}
+    parent_order = {"电影": 1, "连续剧": 2, "综艺": 3, "动漫": 4}
 
-        limits = {"电影": 6, "连续剧": 3, "综艺": 3, "动漫": 3}
-        parent_order = {"电影": 1, "连续剧": 2, "综艺": 3, "动漫": 4}
-
+    if delete_existing:
         await db.execute(delete(RecommendedVideo))
-        await db.commit()
 
-        insert_rows = []
-        for parent_name in sorted(parent_names, key=lambda p: parent_order.get(p, 99)):
-            child_names = parent_child_names.get(parent_name, [])
-            if not child_names:
+    insert_rows = []
+    for parent_name in sorted(parent_names, key=lambda p: parent_order.get(p, 99)):
+        child_names = parent_child_names.get(parent_name, [])
+        if not child_names:
+            continue
+        limit = limits.get(parent_name, 3)
+
+        subq = (
+            select(AggregatedSource.aggregated_video_id)
+            .where(AggregatedSource.type_name.in_(child_names))
+        )
+        videos = await db.execute(
+            select(AggregatedVideoV3)
+            .where(AggregatedVideoV3.id.in_(subq))
+            .order_by(desc(AggregatedVideoV3.latest_updated_at))
+            .limit(limit * 2)
+            .options(selectinload(AggregatedVideoV3.sources_rel))
+        )
+
+        items: list[dict] = []
+        seen: set[tuple[str, str]] = set()
+        for v in videos.scalars():
+            has_parent = any(
+                child_to_parent_id.get(s.type_name) == parent_info[parent_name]
+                for s in v.sources_rel
+                if s.type_name
+            )
+            if not has_parent:
                 continue
-            limit = limits.get(parent_name, 3)
-
-            # 只取该父分类下最新更新的聚合视频（留 2 倍余量过滤）
-            subq = (
-                select(AggregatedSource.aggregated_video_id)
-                .where(AggregatedSource.type_name.in_(child_names))
-            )
-            videos = await db.execute(
-                select(AggregatedVideoV3)
-                .where(AggregatedVideoV3.id.in_(subq))
-                .order_by(desc(AggregatedVideoV3.latest_updated_at))
-                .limit(limit * 2)
-                .options(selectinload(AggregatedVideoV3.sources_rel))
-            )
-
-            items: list[dict] = []
-            seen: set[tuple[str, str]] = set()
-            for v in videos.scalars():
-                has_parent = any(
-                    child_to_parent_id.get(s.type_name) == parent_info[parent_name]
-                    for s in v.sources_rel
-                    if s.type_name
-                )
-                if not has_parent:
-                    continue
-                key = (v.title, parent_name)
-                if key in seen:
-                    continue
-                seen.add(key)
-                items.append({
+            key = (v.title, parent_name)
+            if key in seen:
+                continue
+            seen.add(key)
+            items.append(
+                {
                     "aggregated_video_id": v.id,
                     "title": v.title,
                     "year": v.year,
@@ -1118,12 +1173,14 @@ async def rebuild_recommended_videos(db: AsyncSession) -> bool:
                         for s in v.sources_rel
                     ],
                     "parent_name": parent_name,
-                })
-                if len(items) >= limit:
-                    break
+                }
+            )
+            if len(items) >= limit:
+                break
 
-            for rn, item in enumerate(items, start=1):
-                insert_rows.append({
+        for rn, item in enumerate(items, start=1):
+            insert_rows.append(
+                {
                     "aggregated_video_id": item["aggregated_video_id"],
                     "title": item["title"],
                     "year": item["year"],
@@ -1133,17 +1190,25 @@ async def rebuild_recommended_videos(db: AsyncSession) -> bool:
                     "sources": item["sources"],
                     "parent_name": item["parent_name"],
                     "rn": rn,
-                })
+                }
+            )
 
-        if insert_rows:
-            await db.execute(RecommendedVideo.__table__.insert(), insert_rows)
-            await db.commit()
+    if insert_rows:
+        await db.execute(RecommendedVideo.__table__.insert(), insert_rows)
+    return len(insert_rows)
 
-        logger.info("推荐中间表重建完成: items=%d", len(insert_rows))
+
+async def rebuild_recommended_videos(db: AsyncSession) -> bool:
+    """轻量重建 recommended_videos 预计算推荐表（独立入口，自行提交）。"""
+    try:
+        logger.info("开始重建推荐中间表...")
+        count = await rebuild_recommended_videos_core(db)
+        await db.commit()
+        logger.info("推荐中间表重建完成: items=%d", count)
         return True
-
     except Exception as exc:
         logger.exception("推荐中间表重建失败: %s", exc)
+        await db.rollback()
         return False
 
 

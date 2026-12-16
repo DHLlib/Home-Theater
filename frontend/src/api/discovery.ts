@@ -6,7 +6,7 @@ export const getRelatedVideos = (
   limit = 12,
   signal?: AbortSignal
 ) =>
-  get<DiscoveryRelated>(
+  getSilent<DiscoveryRelated>(
     `/api/discovery/related/${videoId}?limit=${limit}`,
     15000,
     signal

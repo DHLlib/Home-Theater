@@ -4,9 +4,9 @@
     backend\\.venv\\Scripts\\python.exe backend\\scripts\\rebuild_aggregated.py
     backend\\.venv\\Scripts\\python.exe backend\\scripts\\rebuild_aggregated.py --check
 
-不带参数 = 全量重建：清空两张中间表后按 video_cache 重新聚合，接着回填
-视频级分类、重建推荐表。后端不用停，但重建窗口内列表可能短暂变空/不全
-（视频先提交、来源后提交），建议挑没人用的时候跑。
+不带参数 = 影子表分桶全量重建：按 video_cache 重新聚合，构建完成后一次性
+原子换表。构建期间旧聚合表继续服务读取，不会出现列表变空/不全的窗口。
+后端不用停；重建期间聚合 worker 暂停消费待办，换表后自动补齐。
 
 --check 只连库打印当前计数，不做任何写入。
 
@@ -34,7 +34,9 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
 from app.db import async_session_factory, engine  # noqa: E402
-from app.services.catalog.aggregator import refresh_aggregated_view  # noqa: E402
+from app.services.catalog.aggregation_rebuild import (  # noqa: E402
+    run_aggregation_rebuild,
+)
 
 _COUNTS_SQL = text(
     """
@@ -66,6 +68,14 @@ def _print_counts(label: str, counts: dict[str, int]) -> None:
     )
 
 
+async def _progress(completed: int, total: int, details: dict) -> None:
+    phase = details.get("phase", "?")
+    bucket = details.get("bucket")
+    buckets = details.get("buckets")
+    extra = f" bucket={bucket}/{buckets}" if bucket is not None else ""
+    print(f"[重建进度] {completed}/{total} phase={phase}{extra}")
+
+
 async def main() -> int:
     parser = argparse.ArgumentParser(description="全量重建聚合中间表")
     parser.add_argument(
@@ -90,19 +100,28 @@ async def main() -> int:
         return 0
 
     started = time.perf_counter()
-    async with async_session_factory() as db:
-        ok = await refresh_aggregated_view(db)
+    result = await run_aggregation_rebuild(
+        progress=_progress, db_factory=async_session_factory
+    )
+    ok = result.get("state") == "done"
     elapsed = time.perf_counter() - started
 
     async with async_session_factory() as db:
         _print_counts("重建后", await _counts(db))
 
     if ok:
+        print(
+            f"换表 generation={result.get('generation')}，"
+            f"视频 {result.get('stats', {}).get('videos')}，"
+            f"来源 {result.get('stats', {}).get('sources')}，"
+            f"分类 {result.get('stats', {}).get('categories')}"
+        )
         print(f"全量重建完成，耗时 {elapsed:.1f}s")
     else:
+        print(f"重建结果：{result.get('state')} {result.get('error', '')}")
         print(
             f"全量重建未完成（耗时 {elapsed:.1f}s）：可能有另一个进程正在重建，"
-            "或全局操作锁被占用，稍后重跑即可"
+            "或构建校验失败；查看上方日志"
         )
     await engine.dispose()
     return 0 if ok else 1

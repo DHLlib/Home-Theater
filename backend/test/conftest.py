@@ -37,7 +37,7 @@ async def _prepare_database():
         await conn.execute(
             text(
                 "CREATE UNIQUE INDEX IF NOT EXISTS uix_aggregated_videos_norm_year "
-                "ON aggregated_videos (norm_title, (coalesce(year, -1)))"
+                'ON aggregated_videos (norm_title COLLATE "C", (coalesce(year, -1)))'
             )
         )
         # create_all/drop_all 不会清理旧触发器函数；继承旧测试库时必须显式升级，

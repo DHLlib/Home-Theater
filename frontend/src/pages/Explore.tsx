@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { searchVideos } from "../api/videos";
 import { getRelatedVideos } from "../api/discovery";
+import { ApiError } from "../api/client";
 import ConstellationGraph from "../components/explore/ConstellationGraph";
 import DetailContent from "../components/DetailContent";
 import { ChevronDownIcon } from "../components/icons";
@@ -63,6 +64,13 @@ export default function Explore() {
       .then((data) => setRelated(data))
       .catch((err: unknown) => {
         if (controller.signal.aborted) return;
+        if (err instanceof ApiError && err.status === 404) {
+          // 全量重建后聚合 id 会失效；旧页面不弹误导性报错，回到重新搜索。
+          setRelated(null);
+          setSearchParams({});
+          setError("该作品的数据已重新聚合，请在上方重新搜索作品");
+          return;
+        }
         setError(err instanceof Error ? err.message : "加载失败");
       })
       .finally(() => {
@@ -216,12 +224,14 @@ export default function Explore() {
             <div className="explore-error" role="alert">
               <strong>关联数据加载失败</strong>
               <span>{error}</span>
-              <button
-                type="button"
-                onClick={() => setSearchParams({ video: String(seedId) })}
-              >
-                重试
-              </button>
+              {seedId != null && (
+                <button
+                  type="button"
+                  onClick={() => setSearchParams({ video: String(seedId) })}
+                >
+                  重试
+                </button>
+              )}
             </div>
           )}
 

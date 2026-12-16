@@ -10,7 +10,7 @@ import asyncio
 from sqlalchemy import text
 
 from app.db import async_session_factory
-from app.services.catalog.aggregator import refresh_aggregated_view
+from app.services.catalog.aggregation_rebuild import run_aggregation_rebuild
 
 # 只处理长度超过 4 位、且前 4 位落在 1900-2100 的记录
 _NORMALIZE_YEAR_SQL = """
@@ -29,9 +29,9 @@ async def main() -> None:
         await db.commit()
         print(f"已归一化 {updated} 条年份记录")
 
-        print("正在刷新聚合缓存...")
-        ok = await refresh_aggregated_view(db)
-        print(f"聚合缓存刷新：{'成功' if ok else '失败'}")
+    print("正在重建聚合缓存...")
+    result = await run_aggregation_rebuild(db_factory=async_session_factory)
+    print(f"聚合缓存重建：{result.get('state')} {result.get('error', '')}")
 
 
 if __name__ == "__main__":
