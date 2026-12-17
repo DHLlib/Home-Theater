@@ -560,17 +560,6 @@ async def query_aggregated_cache(
                     AggregatedVideoV3.title.ilike(f"%{like_escaped(kw)}%")
                 )
 
-        # 只判断「有没有数据」：count(*) 在 18 万行上要 110ms，EXISTS 取 1 行即可
-        probe = await db.execute(
-            base_query.with_only_columns(AggregatedVideoV3.id).limit(1)
-        )
-        if probe.first() is None:
-            # 分类过滤下 0 条是合法结果（例如「未分类」暂时为空），不能 fallback
-            # 到实时路径——那条路还在用旧的逐站点映射，会给出不一致的结果。
-            if category:
-                return AggregatedListResponse(items=[], failed_sources=[])
-            return None
-
         page = pg or 1
         # 继承既有分页语义：offset 按「输出条数」步进。
         offset = (page - 1) * per_page
@@ -610,6 +599,20 @@ async def query_aggregated_cache(
                 .options(selectinload(AggregatedVideoV3.sources_rel))
             )
             rows = result.scalars().all()
+
+            # 首次取不到行：第 1 页等价于聚合表没有匹配；越界页才需要探测
+            # 是否存在任意行，以保留原来空表返回 None（实时 fallback）的语义。
+            if not rows and scan_window == per_page:
+                if page == 1:
+                    if category:
+                        return AggregatedListResponse(items=[], failed_sources=[])
+                    return None
+                if not category:
+                    probe = await db.execute(
+                        base_query.with_only_columns(AggregatedVideoV3.id).limit(1)
+                    )
+                    if probe.first() is None:
+                        return None
 
             # 构建分类过滤集合（已退役：视频级分类直接过滤，来源全部保留）
             items = []
