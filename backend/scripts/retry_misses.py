@@ -141,7 +141,15 @@ async def main() -> None:
         video_id, title, norm, year, _source_count = row
         async with semaphore:
             try:
-                status = await enrich_video(video_id, norm, year, title, client)
+                # 手动重试绕过自动未命中策略，候选范围由本脚本参数控制。
+                status = await enrich_video(
+                    video_id,
+                    norm,
+                    year,
+                    title,
+                    client,
+                    respect_policy=False,
+                )
             except Exception as exc:  # noqa: BLE001
                 stats["error"] += 1
                 print(f"  {video_id} 失败: {type(exc).__name__}")

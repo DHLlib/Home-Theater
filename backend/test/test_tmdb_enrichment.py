@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
+from datetime import timedelta
 
 from app.api import system as system_module
 from app.api.videos import detail as detail_module
@@ -26,6 +27,7 @@ from app.services.enrichment.matcher import (
     score_candidate,
 )
 from app.services.enrichment.service import (
+    _miss_retry_allowed,
     count_candidates,
     enrich_video,
     maybe_enqueue,
@@ -303,6 +305,81 @@ async def test_record_miss_increments_attempts(db_session) -> None:
     )
     assert row is not None
     assert row.attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_miss_policy_exponential_backoff_and_terminal(db_session) -> None:
+    now = _utcnow()
+    miss = VideoEnrichmentMiss(
+        video_id=1,
+        provider="tmdb",
+        work_key="冷却片\x1f2024",
+        title="冷却片",
+        year=2024,
+        reason="no_match",
+        attempts=1,
+        last_attempt_at=now,
+    )
+    assert _miss_retry_allowed(miss) is False
+    miss.last_attempt_at = now - timedelta(hours=25)
+    assert _miss_retry_allowed(miss) is True
+    miss.attempts = 2
+    miss.last_attempt_at = now - timedelta(hours=25)
+    assert _miss_retry_allowed(miss) is False
+    miss.last_attempt_at = now - timedelta(hours=49)
+    assert _miss_retry_allowed(miss) is True
+    miss.attempts = 3
+    assert _miss_retry_allowed(miss) is False
+
+    skipped = VideoEnrichmentMiss(
+        video_id=1,
+        provider="tmdb",
+        work_key="体育录像\x1f2024",
+        title="体育录像",
+        year=2024,
+        reason="skipped",
+        attempts=1,
+        last_attempt_at=now,
+    )
+    assert _miss_retry_allowed(skipped) is False
+
+    from app.models import AggregatedSource, AggregatedVideoV3, Site
+
+    db_session.add(Site(id=1, name="policy-site", base_url="https://policy.test", enabled=True))
+    video = AggregatedVideoV3(
+        title="冷却片", year=2024, norm_title="冷却片", source_count=2
+    )
+    db_session.add(video)
+    await db_session.flush()
+    db_session.add(
+        AggregatedSource(
+            aggregated_video_id=video.id,
+            site_id=1,
+            original_id="policy-a",
+            type_name="剧情片",
+        )
+    )
+    db_session.add(
+        VideoEnrichmentMiss(
+            video_id=video.id,
+            provider="tmdb",
+            work_key="冷却片\x1f2024",
+            title="冷却片",
+            year=2024,
+            reason="no_match",
+            attempts=1,
+            last_attempt_at=_utcnow(),
+        )
+    )
+    await db_session.commit()
+
+    assert await enrich_video(
+        video.id, "冷却片", 2024, "冷却片", None
+    ) == "missed"
+    assert await scan_candidates(
+        db_session, after_id=0, limit=10, min_sources=1
+    ) == []
+    assert await count_candidates(db_session, min_sources=1) == 0
 
 
 @pytest.mark.asyncio

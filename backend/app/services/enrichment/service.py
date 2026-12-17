@@ -27,6 +27,8 @@ from app.constants import (
     TMDB_MATCH_MIN_CONFIDENCE,
     TMDB_MATCH_TTL_DAYS,
     TMDB_MAX_QUERIES_PER_VIDEO,
+    TMDB_MISS_MAX_ATTEMPTS,
+    TMDB_MISS_RETRY_BASE_SECONDS,
     TMDB_SCAN_BATCH,
     TMDB_SCAN_STATE_KEY,
     TMDB_SKIP_TYPE_KEYWORDS,
@@ -64,7 +66,7 @@ from .matcher import (
 logger = logging.getLogger(__name__)
 
 PROVIDER = "tmdb"
-_MISS_TTL_SECONDS = 24 * 3600
+_MISS_TTL_SECONDS = TMDB_MISS_RETRY_BASE_SECONDS
 _MISS_MAX = 2000
 
 _queue: asyncio.Queue[tuple[str, int | None]] | None = None
@@ -556,10 +558,18 @@ def _video_by_work(norm: str, year: int | None):
 
 
 async def enrich_video(
-    video_id: int, norm: str, year: int | None, title: str, client: TmdbClient
+    video_id: int,
+    norm: str,
+    year: int | None,
+    title: str,
+    client: TmdbClient,
+    *,
+    respect_policy: bool = True,
 ) -> str:
     """扫描脚本/扫描任务用：按已知聚合行补全，返回状态字符串。"""
-    return await _enrich_resolved(client, video_id, norm, year, title)
+    return await _enrich_resolved(
+        client, video_id, norm, year, title, respect_policy=respect_policy
+    )
 
 
 async def _enrich_resolved(
@@ -568,6 +578,8 @@ async def _enrich_resolved(
     norm: str,
     year: int | None,
     title: str,
+    *,
+    respect_policy: bool = True,
 ) -> str:
     key = work_key(norm, year)
     async with async_session_factory() as db:
@@ -585,6 +597,15 @@ async def _enrich_resolved(
             days=TMDB_MATCH_TTL_DAYS
         ):
             return "cached"
+        if respect_policy:
+            miss = await db.scalar(
+                select(VideoEnrichmentMiss).where(
+                    VideoEnrichmentMiss.provider == PROVIDER,
+                    VideoEnrichmentMiss.work_key == key,
+                )
+            )
+            if miss is not None and not _miss_retry_allowed(miss):
+                return "skipped" if miss.reason == "skipped" else "missed"
 
         sources = await _load_sources(db, video_id)
         type_names = [type_name for _, type_name in sources if type_name]
@@ -647,6 +668,36 @@ def _scan_work_key():
     )
 
 
+def _miss_retry_allowed(miss: VideoEnrichmentMiss) -> bool:
+    """未命中是否允许再次自动请求 TMDB。
+
+    skipped 是确定性的非影视内容，直接终止；no_match 按指数退避重试，
+    达到最大次数后终止。手动 retry_misses 脚本可显式绕过该策略。
+    """
+    if miss.reason == "skipped":
+        return False
+    attempts = int(miss.attempts or 0)
+    if attempts >= TMDB_MISS_MAX_ATTEMPTS:
+        return False
+    if miss.last_attempt_at is None:
+        return True
+    delay = TMDB_MISS_RETRY_BASE_SECONDS * (2 ** max(attempts - 1, 0))
+    return _utcnow() >= miss.last_attempt_at + timedelta(seconds=delay)
+
+
+def _blocked_miss_condition():
+    return exists().where(
+        VideoEnrichmentMiss.provider == PROVIDER,
+        VideoEnrichmentMiss.work_key == _scan_work_key(),
+        or_(
+            VideoEnrichmentMiss.reason == "skipped",
+            VideoEnrichmentMiss.attempts >= TMDB_MISS_MAX_ATTEMPTS,
+            VideoEnrichmentMiss.last_attempt_at
+            > _utcnow() - timedelta(seconds=TMDB_MISS_RETRY_BASE_SECONDS),
+        ),
+    )
+
+
 def _candidate_conditions(min_sources: int) -> list:
     """扫描候选的过滤条件：多来源、未匹配、至少一个非噪声分类。"""
     junk_like = or_(
@@ -668,6 +719,7 @@ def _candidate_conditions(min_sources: int) -> list:
     return [
         AggregatedVideoV3.source_count >= min_sources,
         not_(fresh_match),
+        not_(_blocked_miss_condition()),
         enrichable_source,
         not_(AggregatedVideoV3.title.op("~")(NON_WORK_TITLE_PATTERN)),
     ]
