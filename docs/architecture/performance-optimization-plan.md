@@ -403,6 +403,8 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
 - 聚合锁粒度：`refresh_aggregated_view` 和聚合 worker 在 `full_crawl_*`、
   `fill_videolist_*`、`cleanup_expired_*`、`ingest_filter_purge` 期间继续消费；
   删站和未知操作仍保持阻塞。
+- 关系统计增加 per-provider 并发单飞，避免启动预热与探索页首次请求重复执行
+  全表统计；持久化物化表留待有峰值证据时再评估。
 
 本批未实施、仍作为后续候选：索引精简/partial index、
 PostgreSQL 参数与 SSD 迁移、全量刮削与聚合 worker 的锁粒度调整。

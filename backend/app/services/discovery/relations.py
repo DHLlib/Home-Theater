@@ -128,6 +128,10 @@ _keyword_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
 _genre_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
 _local_tag_stats_cache: dict[str, tuple[float, dict[str, int], int]] = {}
 _people_stats_cache: dict[str, tuple[float, dict[str, int], dict[str, int], int, int]] = {}
+_keyword_stats_lock = asyncio.Lock()
+_genre_stats_lock = asyncio.Lock()
+_local_tag_stats_lock = asyncio.Lock()
+_people_stats_lock = asyncio.Lock()
 
 
 def normalize_genre(name: str) -> str:
@@ -189,29 +193,33 @@ async def _keyword_stats(
     cached = _keyword_stats_cache.get(PROVIDER)
     if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
         return cached[1], cached[2]
-    rows = (
-        await db.execute(
-            text(
-                "SELECT kw, count(*) FROM video_meta_external, "
-                "unnest(keywords) AS kw WHERE provider = :provider GROUP BY kw"
-            ),
-            {"provider": PROVIDER},
-        )
-    ).all()
-    total = (
-        await db.scalar(
-            select(func.count())
-            .select_from(VideoMetaExternal)
-            .where(
-                VideoMetaExternal.provider == PROVIDER,
-                func.cardinality(VideoMetaExternal.keywords) > 0,
+    async with _keyword_stats_lock:
+        cached = _keyword_stats_cache.get(PROVIDER)
+        if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+            return cached[1], cached[2]
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT kw, count(*) FROM video_meta_external, "
+                    "unnest(keywords) AS kw WHERE provider = :provider GROUP BY kw"
+                ),
+                {"provider": PROVIDER},
             )
+        ).all()
+        total = (
+            await db.scalar(
+                select(func.count())
+                .select_from(VideoMetaExternal)
+                .where(
+                    VideoMetaExternal.provider == PROVIDER,
+                    func.cardinality(VideoMetaExternal.keywords) > 0,
+                )
+            )
+            or 1
         )
-        or 1
-    )
-    stats = {row[0]: row[1] for row in rows}
-    _keyword_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
-    return stats, total
+        stats = {row[0]: row[1] for row in rows}
+        _keyword_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
+        return stats, total
 
 
 async def _genre_stats(
@@ -220,29 +228,33 @@ async def _genre_stats(
     cached = _genre_stats_cache.get(PROVIDER)
     if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
         return cached[1], cached[2]
-    rows = (
-        await db.execute(
-            text(
-                "SELECT g, count(*) FROM video_meta_external, "
-                "unnest(genres) AS g WHERE provider = :provider GROUP BY g"
-            ),
-            {"provider": PROVIDER},
-        )
-    ).all()
-    total = (
-        await db.scalar(
-            select(func.count())
-            .select_from(VideoMetaExternal)
-            .where(
-                VideoMetaExternal.provider == PROVIDER,
-                func.cardinality(VideoMetaExternal.genres) > 0,
+    async with _genre_stats_lock:
+        cached = _genre_stats_cache.get(PROVIDER)
+        if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+            return cached[1], cached[2]
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT g, count(*) FROM video_meta_external, "
+                    "unnest(genres) AS g WHERE provider = :provider GROUP BY g"
+                ),
+                {"provider": PROVIDER},
             )
+        ).all()
+        total = (
+            await db.scalar(
+                select(func.count())
+                .select_from(VideoMetaExternal)
+                .where(
+                    VideoMetaExternal.provider == PROVIDER,
+                    func.cardinality(VideoMetaExternal.genres) > 0,
+                )
+            )
+            or 1
         )
-        or 1
-    )
-    stats = {row[0]: row[1] for row in rows}
-    _genre_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
-    return stats, total
+        stats = {row[0]: row[1] for row in rows}
+        _genre_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
+        return stats, total
 
 
 async def _local_tag_stats(
@@ -251,25 +263,29 @@ async def _local_tag_stats(
     cached = _local_tag_stats_cache.get(PROVIDER)
     if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
         return cached[1], cached[2]
-    rows = (
-        await db.execute(
-            text(
-                "SELECT tag, count(*) FROM video_cache, unnest(tags) AS tag "
-                "WHERE tags IS NOT NULL GROUP BY tag"
+    async with _local_tag_stats_lock:
+        cached = _local_tag_stats_cache.get(PROVIDER)
+        if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+            return cached[1], cached[2]
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT tag, count(*) FROM video_cache, unnest(tags) AS tag "
+                    "WHERE tags IS NOT NULL GROUP BY tag"
+                )
             )
+        ).all()
+        total = (
+            await db.scalar(
+                select(func.count())
+                .select_from(VideoCache)
+                .where(VideoCache.tags.isnot(None))
+            )
+            or 1
         )
-    ).all()
-    total = (
-        await db.scalar(
-            select(func.count())
-            .select_from(VideoCache)
-            .where(VideoCache.tags.isnot(None))
-        )
-        or 1
-    )
-    stats = {row[0]: row[1] for row in rows}
-    _local_tag_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
-    return stats, total
+        stats = {row[0]: row[1] for row in rows}
+        _local_tag_stats_cache[PROVIDER] = (time.monotonic(), stats, total)
+        return stats, total
 
 
 async def _local_tags_by_video(db, video_ids: list[int]) -> dict[int, list[str]]:
@@ -339,49 +355,53 @@ async def _people_stats(
     cached = _people_stats_cache.get(PROVIDER)
     if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
         return cached[1], cached[2], cached[3], cached[4]
-    rows = (
-        await db.execute(
-            text(
-                "SELECT kind, btrim(name) AS name, count(*) FROM ("
-                "  SELECT 'a' AS kind, "
-                "    regexp_split_to_table(actors, '[,，、/|;；]') AS name "
-                "  FROM video_cache WHERE actors IS NOT NULL AND actors <> '' "
-                "  UNION ALL "
-                "  SELECT 'd', regexp_split_to_table(director, '[,，、/|;；]') "
-                "  FROM video_cache WHERE director IS NOT NULL AND director <> ''"
-                ") t WHERE btrim(name) <> '' GROUP BY kind, name"
+    async with _people_stats_lock:
+        cached = _people_stats_cache.get(PROVIDER)
+        if cached and not force and time.monotonic() - cached[0] < STATS_TTL_SECONDS:
+            return cached[1], cached[2], cached[3], cached[4]
+        rows = (
+            await db.execute(
+                text(
+                    "SELECT kind, btrim(name) AS name, count(*) FROM ("
+                    "  SELECT 'a' AS kind, "
+                    "    regexp_split_to_table(actors, '[,，、/|;；]') AS name "
+                    "  FROM video_cache WHERE actors IS NOT NULL AND actors <> '' "
+                    "  UNION ALL "
+                    "  SELECT 'd', regexp_split_to_table(director, '[,，、/|;；]') "
+                    "  FROM video_cache WHERE director IS NOT NULL AND director <> ''"
+                    ") t WHERE btrim(name) <> '' GROUP BY kind, name"
+                )
             )
+        ).all()
+        actor_df: dict[str, int] = {}
+        director_df: dict[str, int] = {}
+        for kind, name, count in rows:
+            target = actor_df if kind == "a" else director_df
+            target[name] = count
+        actor_total = (
+            await db.scalar(
+                select(func.count())
+                .select_from(VideoCache)
+                .where(VideoCache.actors.isnot(None), VideoCache.actors != "")
+            )
+            or 1
         )
-    ).all()
-    actor_df: dict[str, int] = {}
-    director_df: dict[str, int] = {}
-    for kind, name, count in rows:
-        target = actor_df if kind == "a" else director_df
-        target[name] = count
-    actor_total = (
-        await db.scalar(
-            select(func.count())
-            .select_from(VideoCache)
-            .where(VideoCache.actors.isnot(None), VideoCache.actors != "")
+        director_total = (
+            await db.scalar(
+                select(func.count())
+                .select_from(VideoCache)
+                .where(VideoCache.director.isnot(None), VideoCache.director != "")
+            )
+            or 1
         )
-        or 1
-    )
-    director_total = (
-        await db.scalar(
-            select(func.count())
-            .select_from(VideoCache)
-            .where(VideoCache.director.isnot(None), VideoCache.director != "")
+        _people_stats_cache[PROVIDER] = (
+            time.monotonic(),
+            actor_df,
+            director_df,
+            actor_total,
+            director_total,
         )
-        or 1
-    )
-    _people_stats_cache[PROVIDER] = (
-        time.monotonic(),
-        actor_df,
-        director_df,
-        actor_total,
-        director_total,
-    )
-    return actor_df, director_df, actor_total, director_total
+        return actor_df, director_df, actor_total, director_total
 
 
 def _people_weights(
