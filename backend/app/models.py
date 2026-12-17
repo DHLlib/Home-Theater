@@ -580,6 +580,11 @@ class AggregatedVideoV3(Base):
     __table_args__ = (
         Index("ix_aggregated_videos_updated", "latest_updated_at"),
         Index("ix_aggregated_videos_year", "year"),
+        Index(
+            "ix_aggregated_videos_updated_id",
+            text("latest_updated_at DESC"),
+            text("id DESC"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

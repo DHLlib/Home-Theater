@@ -337,6 +337,14 @@ async def _ensure_pg_trgm_indexes() -> None:
                     "ON aggregated_videos (year DESC NULLS LAST, id DESC)"
                 )
             )
+            # 默认列表 ORDER BY latest_updated_at DESC, id DESC；复合索引避免每次
+            # 只按 updated 单列扫描后再排序（1000 条以内排序可忽略，大偏移量会放大）。
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_aggregated_videos_updated_id "
+                    "ON aggregated_videos (latest_updated_at DESC, id DESC)"
+                )
+            )
         logger.info("pg_trgm 标题索引已就绪")
     except Exception as exc:
         logger.warning(f"创建 pg_trgm 标题索引失败: {exc}")

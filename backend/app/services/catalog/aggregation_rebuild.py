@@ -259,6 +259,12 @@ _INDEX_DDL = [
     ),
     (
         _SHADOW_VIDEOS,
+        "next_ix_aggregated_videos_updated_id",
+        "ix_aggregated_videos_updated_id",
+        "CREATE INDEX {index} ON {table} (latest_updated_at DESC, id DESC)",
+    ),
+    (
+        _SHADOW_VIDEOS,
         "next_ix_aggregated_videos_year",
         "ix_aggregated_videos_year",
         "CREATE INDEX {index} ON {table} (year)",
@@ -376,6 +382,7 @@ _EXPECTED_INDEXES = {
         "uix_aggregated_videos_norm_year",
         "ix_aggregated_videos_norm_title",
         "ix_aggregated_videos_updated",
+        "ix_aggregated_videos_updated_id",
         "ix_aggregated_videos_year",
         "ix_aggregated_videos_year_desc",
         "ix_aggregated_videos_title_trgm",

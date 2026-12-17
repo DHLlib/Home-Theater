@@ -405,6 +405,9 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
   删站和未知操作仍保持阻塞。
 - 关系统计增加 per-provider 并发单飞，避免启动预热与探索页首次请求重复执行
   全表统计；持久化物化表留待有峰值证据时再评估。
+- 新增 `ix_aggregated_videos_updated_id`（`latest_updated_at DESC, id DESC`），
+  同步模型、启动 DDL 与影子重建索引清单；默认列表查询不再做增量排序。
+  按用户确认只新增索引，不删除现有索引、不改 PostgreSQL 参数。
 
-本批未实施、仍作为后续候选：索引精简/partial index、
-PostgreSQL 参数与 SSD 迁移、全量刮削与聚合 worker 的锁粒度调整。
+未实施、需单独确认：现有冗余索引的 `DROP INDEX`（P3b）。PostgreSQL 参数与
+SSD 迁移已按用户决定明确不做。
