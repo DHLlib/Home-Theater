@@ -493,3 +493,35 @@ async def test_incremental_recommended_rebuild_is_throttled(db_session, monkeypa
         db_session, affected_norm_titles={"t2"}
     ) is True
     assert recommended_calls == 1
+
+
+async def test_refresh_allows_full_crawl_but_blocks_site_delete(
+    db_session, monkeypatch
+):
+    import app.services.catalog.aggregator as agg
+    from contextlib import asynccontextmanager
+
+    async def fake_incremental(db, titles):
+        return True
+
+    async def fake_recommended(db):
+        return True
+
+    @asynccontextmanager
+    async def guard():
+        yield True
+
+    monkeypatch.setattr(agg, "incrementally_update_aggregated_tables", fake_incremental)
+    monkeypatch.setattr(agg, "rebuild_recommended_videos", fake_recommended)
+    monkeypatch.setattr(agg, "_aggregated_advisory_guard", guard)
+    monkeypatch.setattr(agg, "_last_recommended_refresh_at", float("-inf"))
+
+    monkeypatch.setattr(agg, "is_operation_in_progress", lambda: "full_crawl_all")
+    assert await agg.refresh_aggregated_view(
+        db_session, affected_norm_titles={"t1"}
+    ) is True
+
+    monkeypatch.setattr(agg, "is_operation_in_progress", lambda: "delete_site_1")
+    assert await agg.refresh_aggregated_view(
+        db_session, affected_norm_titles={"t1"}
+    ) is False

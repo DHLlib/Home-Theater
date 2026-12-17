@@ -25,7 +25,10 @@ from app.constants import (
 )
 from app.models import AggregatedDirtyTitle, _utcnow
 from app.services.catalog.aggregator import refresh_aggregated_view
-from app.services.operations.catalog_lock import is_operation_in_progress
+from app.services.operations.catalog_lock import (
+    is_aggregation_blocked_by_operation,
+    is_operation_in_progress,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +145,7 @@ async def run_aggregation_worker(db_factory) -> None:
     logger.info("聚合 worker 已启动")
     try:
         while True:
-            if is_operation_in_progress() is not None:
+            if is_aggregation_blocked_by_operation(is_operation_in_progress()):
                 await _wait_for_dirty(event, AGGREGATION_WORKER_POLL_SECONDS)
                 continue
             try:

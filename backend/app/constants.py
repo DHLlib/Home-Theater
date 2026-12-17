@@ -131,6 +131,12 @@ HIDDEN_REFRESH_INTERVAL_SECONDS = 60 * 60.0   # 隐藏集合兜底刷新间隔�
 HIDDEN_GENERATION_CACHE_TTL_SECONDS = 5.0     # generation 短缓存，避免每请求查 app_config
 RELATION_STATS_REFRESH_SECONDS = 6 * 3600     # 关系词频统计强制刷新间隔
 AGGREGATION_REBUILD_MAINTENANCE_WORK_MEM = "512MB"  # 重建建索引会话内存上限
+AGGREGATION_CONCURRENT_OPERATION_PREFIXES = (
+    "full_crawl_",
+    "fill_videolist_",
+    "cleanup_expired_",
+)
+AGGREGATION_CONCURRENT_OPERATIONS = frozenset({"ingest_filter_purge"})
 HOME_SECTIONS_CACHE_TTL_SECONDS = 10.0        # 首页分区响应短缓存
 DISCOVERY_RELATED_CACHE_TTL_SECONDS = 60.0    # 探索页相关作品短缓存
 DISCOVERY_RELATED_CACHE_MAX_ENTRIES = 256     # 相关作品缓存条目上限

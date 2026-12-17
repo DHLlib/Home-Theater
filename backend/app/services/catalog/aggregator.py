@@ -350,7 +350,10 @@ async def _aggregated_advisory_guard():
 
 # 全局操作锁已迁移到 operations/catalog_lock.py（进程内 + PostgreSQL advisory lock）。
 # 这里重新导出原名字，保持既有 import 路径可用。
-from app.services.operations.catalog_lock import is_operation_in_progress  # noqa: E402
+from app.services.operations.catalog_lock import (  # noqa: E402
+    is_aggregation_blocked_by_operation,
+    is_operation_in_progress,
+)
 
 
 async def sync_video_cache_norm_titles(
@@ -1215,12 +1218,14 @@ async def refresh_aggregated_view(
     global _last_recommended_refresh_at
     # 检查全局操作锁
     current_op = is_operation_in_progress()
-    if current_op:
+    if is_aggregation_blocked_by_operation(current_op):
         logger.warning(
             "全局操作正在进行中: %s，跳过本次聚合缓存刷新",
             current_op,
         )
         return False
+    if current_op:
+        logger.debug("聚合刷新与当前独占操作并行: %s", current_op)
 
     async with _aggregated_advisory_guard() as acquired:
         if not acquired:

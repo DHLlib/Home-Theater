@@ -43,6 +43,26 @@ async def test_release_with_wrong_operation_is_noop():
     assert catalog_lock.is_operation_in_progress() is None
 
 
+def test_aggregation_concurrent_operation_allowlist():
+    assert catalog_lock.is_aggregation_blocked_by_operation(None) is False
+    assert (
+        catalog_lock.is_aggregation_blocked_by_operation("full_crawl_all") is False
+    )
+    assert (
+        catalog_lock.is_aggregation_blocked_by_operation("fill_videolist_1") is False
+    )
+    assert (
+        catalog_lock.is_aggregation_blocked_by_operation("cleanup_expired_2") is False
+    )
+    assert (
+        catalog_lock.is_aggregation_blocked_by_operation("ingest_filter_purge") is False
+    )
+    assert (
+        catalog_lock.is_aggregation_blocked_by_operation("delete_site_1") is True
+    )
+    assert catalog_lock.is_aggregation_blocked_by_operation("unknown_op") is True
+
+
 async def _enter(limiter: ChannelLimiter, label: str) -> bool:
     async with limiter.slot(priority=1, label=label):
         return True

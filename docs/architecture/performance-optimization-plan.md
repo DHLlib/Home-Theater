@@ -400,6 +400,9 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
   需要区分空表 fallback 时补探测。
 - 维护任务历史裁剪：终态任务保留最近 7 天且最多 1,000 条，启动时和每日
   维护循环各执行一次，清理 Job 时同步清理没有外键的 `maintenance_tasks`。
+- 聚合锁粒度：`refresh_aggregated_view` 和聚合 worker 在 `full_crawl_*`、
+  `fill_videolist_*`、`cleanup_expired_*`、`ingest_filter_purge` 期间继续消费；
+  删站和未知操作仍保持阻塞。
 
 本批未实施、仍作为后续候选：索引精简/partial index、
 PostgreSQL 参数与 SSD 迁移、全量刮削与聚合 worker 的锁粒度调整。

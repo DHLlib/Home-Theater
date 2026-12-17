@@ -20,7 +20,12 @@ from typing import AsyncIterator
 
 from sqlalchemy import text
 
-from app.constants import CATALOG_OPERATION_LOCK_KEY, SITE_CRAWL_LOCK_KEY
+from app.constants import (
+    AGGREGATION_CONCURRENT_OPERATION_PREFIXES,
+    AGGREGATION_CONCURRENT_OPERATIONS,
+    CATALOG_OPERATION_LOCK_KEY,
+    SITE_CRAWL_LOCK_KEY,
+)
 from app.db import engine
 
 logger = logging.getLogger(__name__)
@@ -35,6 +40,20 @@ _operation_conn = None
 def is_operation_in_progress() -> str | None:
     """本进程当前持有的独占操作名（跨进程占用无法从内存判断）。"""
     return _operation_in_progress
+
+
+def is_aggregation_blocked_by_operation(operation: str | None) -> bool:
+    """聚合刷新是否会与当前独占操作冲突。
+
+    全量刮削、videolist 补全、缓存清理、采集过滤清理只改 video_cache 并登记
+    dirty，允许唯一聚合 worker 并行消费；删站等直接改聚合表的操作仍严格互斥。
+    未列入白名单的未知操作按阻塞处理。
+    """
+    if not operation:
+        return False
+    if operation in AGGREGATION_CONCURRENT_OPERATIONS:
+        return False
+    return not operation.startswith(AGGREGATION_CONCURRENT_OPERATION_PREFIXES)
 
 
 async def _try_exclusive(deadline: float):
