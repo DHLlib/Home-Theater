@@ -28,6 +28,7 @@ RUN pip install --no-cache-dir -e .
 
 # 复制后端代码
 COPY backend/app ./app
+COPY backend/scripts ./scripts
 
 # 复制构建好的前端静态文件
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist

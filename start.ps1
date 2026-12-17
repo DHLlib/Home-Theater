@@ -166,6 +166,15 @@ if (-not (Test-PostgresConnection)) {
 
 Write-Host "[OK] PostgreSQL connection verified" -ForegroundColor Green
 
+# 启动只负责运行，不执行建表/数据迁移；DB 未初始化或版本不匹配时快速失败。
+$schemaCheck = & $pythonExe (Join-Path $backendDir "scripts\update_db.py") --check 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERROR] 数据库尚未初始化或结构版本不匹配。" -ForegroundColor Red
+    Write-Host "首次安装请先运行 .\init.cmd；升级程序后请先运行 .\update.cmd。" -ForegroundColor Yellow
+    $schemaCheck | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
+    exit 1
+}
+
 # Ensure log dirs exist
 if (-not (Test-Path $backendLogDir)) { New-Item -ItemType Directory -Path $backendLogDir | Out-Null }
 if (-not (Test-Path $frontendLogDir)) { New-Item -ItemType Directory -Path $frontendLogDir | Out-Null }

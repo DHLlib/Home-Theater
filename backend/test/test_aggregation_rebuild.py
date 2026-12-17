@@ -303,7 +303,7 @@ async def test_multi_bucket_rebuild_covers_all_titles(db_session, monkeypatch):
 
 
 async def test_unique_index_collation_migration(db_session, monkeypatch):
-    from app import main as main_module
+    from app.services import database_setup
     from conftest import engine as test_engine
 
     await db_session.execute(
@@ -316,8 +316,8 @@ async def test_unique_index_collation_migration(db_session, monkeypatch):
         )
     )
     await db_session.commit()
-    monkeypatch.setattr(main_module, "engine", test_engine)
-    await main_module._ensure_aggregated_unique_index_collation()
+    monkeypatch.setattr(database_setup, "engine", test_engine)
+    await database_setup._ensure_aggregated_unique_index_collation()
     index_def = await db_session.scalar(
         text(
             "SELECT pg_get_indexdef("

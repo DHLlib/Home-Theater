@@ -75,6 +75,7 @@ def _isolate_maintenance_dependencies(monkeypatch):
     from app.services.sites import site_deleter
     from app.services.operations.maintenance import maintenance_coordinator
     from app.services.shared.notify_sender import notify_sender
+    from app.services import database_setup as database_setup_module
 
     for module in (sites, videos_common, videos_admin, videos_cleanup, scheduler, site_deleter):
         monkeypatch.setattr(module, "async_session_factory", async_session_factory)
@@ -94,6 +95,10 @@ def _isolate_maintenance_dependencies(monkeypatch):
     # 聚合/互斥锁的 advisory lock 连到测试库，不能锁到开发库
     monkeypatch.setattr(aggregator_module, "engine", engine)
     monkeypatch.setattr(catalog_lock, "engine", engine)
+    monkeypatch.setattr(
+        database_setup_module, "async_session_factory", async_session_factory
+    )
+    monkeypatch.setattr(database_setup_module, "engine", engine)
 
     async def _discard_event(channel, event):
         return None

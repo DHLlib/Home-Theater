@@ -118,6 +118,9 @@ CLEANUP_LOCK_TIMEOUT = 5.0                    # 清理任务等待全局操作�
 # 采集写库互斥（PostgreSQL advisory lock 的 key，与聚合 911_010 / 投影 911_011 错开）
 CATALOG_OPERATION_LOCK_KEY = 911_020          # 独占 lane：全量/补全/清理/删站/过滤清理
 SITE_CRAWL_LOCK_KEY = 911_030                 # 站点级排他（两参数 advisory lock 的第一个 key）
+DATABASE_MIGRATION_LOCK_KEY = 911_040         # 初始化/更新脚本互斥
+DATABASE_SCHEMA_VERSION = 1                   # 当前程序要求的数据库结构版本
+SCHEMA_VERSION_KEY = "schema_version"          # app_config 中的版本键
 INCREMENTAL_CATALOG_LOCK_TIMEOUT = 15.0       # 增量等待共享 lane 的上限（秒）
 
 # 聚合脏标题待办：所有写入方只入队，由唯一 worker 分批增量消费

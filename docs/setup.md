@@ -112,6 +112,32 @@ cd frontend
 npm install
 ```
 
+## 初始化/更新数据库
+
+数据库初始化只执行一次，升级程序后单独执行更新；启动服务本身不再执行建表、索引或数据迁移。
+
+首次安装（空数据库）：
+
+```powershell
+.\init.cmd
+```
+
+已有数据库升级：
+
+```powershell
+.\update.cmd
+```
+
+也可以直接运行底层脚本：
+
+```powershell
+backend\.venv\Scripts\python.exe backend\scripts\init_db.py
+backend\.venv\Scripts\python.exe backend\scripts\update_db.py
+backend\.venv\Scripts\python.exe backend\scripts\update_db.py --check
+```
+
+`update_db.py --check` 只检查结构版本，不写库；`start.ps1` 启动前会做同样的版本校验。更新前建议先停止后端并备份数据库。
+
 ## 启动
 
 ### Windows 一键脚本
@@ -157,7 +183,17 @@ cd backend && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ### Docker 一键部署
 
 ```bash
-docker compose up --build -d
+# 首次安装
+docker compose build
+docker compose up -d db
+docker compose run --rm app python scripts/init_db.py
+docker compose up -d
+
+# 升级程序后
+docker compose build
+docker compose run --rm app python scripts/update_db.py
+docker compose up -d
+
 docker compose logs -f app
 docker compose down
 ```

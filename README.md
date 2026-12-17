@@ -211,7 +211,23 @@ cd ..\frontend
 npm install
 ```
 
-### 4. 启动
+### 4. 初始化/更新数据库
+
+首次安装（数据库为空时执行一次）：
+
+```powershell
+.\init.cmd
+```
+
+升级程序后（已有数据库）：
+
+```powershell
+.\update.cmd
+```
+
+启动脚本不再执行建表、索引和一次性数据迁移；未初始化或版本不匹配时会快速失败并提示先运行上述脚本。
+
+### 5. 启动
 
 ```powershell
 # Windows 一键启动（生产模式：构建前端并由后端托管）
@@ -241,7 +257,16 @@ npm run dev
 Docker：
 
 ```bash
-docker compose up --build -d
+# 首次安装
+docker compose build
+docker compose up -d db
+docker compose run --rm app python scripts/init_db.py
+docker compose up -d
+
+# 升级程序后
+docker compose build
+docker compose run --rm app python scripts/update_db.py
+docker compose up -d
 ```
 
 打开 `http://localhost:8000`（生产）或 `http://localhost:5173`（开发），在「设置 → 站点」添加采集站。
@@ -254,10 +279,13 @@ docker compose up --build -d
 | `python scripts/verify.py --full` | 完整验收：后端 PostgreSQL 测试 + 生产构建 |
 | `python scripts/verify.py --install-hook` | 安装本地 pre-commit 质量门 |
 | `backend/.venv/Scripts/python.exe backend/scripts/audit_aggregated.py` | 聚合一致性 + 陈旧来源只读审计 |
+| `python backend/scripts/init_db.py` | 首次初始化空数据库（已有库拒绝执行） |
+| `python backend/scripts/update_db.py` | 升级已有数据库结构 |
+| `python backend/scripts/update_db.py --check` | 只校验数据库结构版本，不写库 |
 | `cd backend; pytest` | 后端测试 |
 | `cd frontend; npm run typecheck; npm run test` | 前端类型检查与测试 |
 | `cd frontend; npm run build` | 构建前端 |
-| `.\start.cmd` / `.\stop.cmd` | Windows 一键启停 |
+| `.\init.cmd` / `.\update.cmd` / `.\start.cmd` / `.\stop.cmd` | Windows 初始化、更新、启停 |
 
 后端测试使用独立数据库（`DATABASE_URL` 库名加 `_test` 后缀，可用 `TEST_DB_URL` 覆盖），每个用例前清空业务表。
 

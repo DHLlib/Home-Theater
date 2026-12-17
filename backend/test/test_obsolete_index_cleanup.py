@@ -1,7 +1,7 @@
 """退役聚合索引清理迁移测试。"""
 from sqlalchemy import text
 
-import app.main as main_module
+from app.services import database_setup
 from conftest import engine
 
 
@@ -14,8 +14,8 @@ async def test_drop_obsolete_aggregate_indexes(monkeypatch):
             )
         )
 
-    monkeypatch.setattr(main_module, "engine", engine)
-    await main_module._drop_obsolete_aggregate_indexes()
+    monkeypatch.setattr(database_setup, "engine", engine)
+    await database_setup._drop_obsolete_aggregate_indexes()
 
     async with engine.connect() as conn:
         remaining = await conn.scalar(
