@@ -24,6 +24,10 @@ from app.constants import (
     VIDEO_CACHE_NORM_TITLE_VERSION_KEY,
 )
 from app.db import engine
+from app.services.catalog.aggregation_sql import (
+    build_sources_insert_sql,
+    build_videos_insert_sql,
+)
 from app.services.catalog.category_links import backfill_video_categories
 from app.services.catalog.video_category_projection import (
     acquire_projection_lock,
@@ -35,8 +39,6 @@ from app.models import (
     AppConfig,
     CleanupRecoveryTitle,
     RecommendedVideo,
-    Site,
-    SiteRemoteCategory,
     SystemCategory,
     VideoCache,
     _utcnow,
@@ -256,8 +258,6 @@ def _aggregate_records(
 # ------------------------------------------------------------------
 # 聚合中间表重建
 # ------------------------------------------------------------------
-
-_INSERT_BATCH = 2000
 
 _SOURCE_ROWS_SELECT = """WITH
         year_freq AS (
@@ -901,138 +901,118 @@ async def incrementally_update_aggregated_tables(
     if not affected_norm_titles:
         return True
 
-    logger.info("开始增量更新聚合中间表，受影响 norm_title 数量: %d", len(affected_norm_titles))
+    titles = sorted(
+        {str(title) for title in affected_norm_titles if title is not None}
+    )
+    if not titles:
+        return True
+
+    logger.info("开始增量更新聚合中间表，受影响 norm_title 数量: %d", len(titles))
 
     try:
         await acquire_projection_lock(db)
-        site_result = await db.execute(select(Site.id, Site.name))
-        site_name_map: dict[int, str | None] = {r.id: r.name for r in site_result.all()}
-        remote_rows = await db.execute(
-            select(
-                SiteRemoteCategory.id,
-                SiteRemoteCategory.site_id,
-                SiteRemoteCategory.remote_id,
-            ).where(SiteRemoteCategory.site_id.in_(site_name_map))
-        )
-        remote_id_map = {
-            (site_id, remote_id): remote_pk
-            for remote_pk, site_id, remote_id in remote_rows.all()
-        }
         now = _utcnow()
-        src_table = AggregatedSource.__table__
+        # 过滤条件走 norm_title 现有索引的默认 collation；分组/唯一键仍按字节序，
+        # 与全量重建的 CTE 语义保持一致。
+        filter_sql = "vc.norm_title = ANY(CAST(:norm_titles AS text[]))"
+        title_param = {"norm_titles": titles}
 
         # 1. 删除已有聚合行（级联删 sources）
         await db.execute(
-            delete(AggregatedVideoV3).where(
-                AggregatedVideoV3.norm_title.in_(list(affected_norm_titles))
-            )
+            text(
+                "DELETE FROM aggregated_videos "
+                "WHERE norm_title = ANY(CAST(:norm_titles AS text[]))"
+            ),
+            title_param,
         )
 
-        # 2. 查询这些 norm_title 的原始记录
-        result = await db.execute(
-            select(VideoCache).where(VideoCache.norm_title.in_(list(affected_norm_titles)))
+        # 2. 用与全量重建相同的 CTE 直接插入视频和来源。
+        await db.execute(
+            text(
+                build_videos_insert_sql(
+                    target="aggregated_videos", filter_sql=filter_sql
+                )
+            ),
+            {
+                **title_param,
+                "cached_at": now,
+                "non_work_title_re": NON_WORK_TITLE_PATTERN,
+            },
         )
-        records = result.scalars().all()
-        if not records:
-            logger.info("增量聚合无对应原始记录，提交删除后跳过")
-            await db.commit()
-            return True
+        source_result = await db.execute(
+            text(
+                build_sources_insert_sql(
+                    target="aggregated_sources",
+                    videos_table="aggregated_videos",
+                    filter_sql=filter_sql,
+                )
+            ),
+            title_param,
+        )
 
-        # 3. 聚合去重（含 year=None 回填）；分类投影由来源事实单独维护。
-        sorted_items = _aggregate_records(records, site_name_map)
+        # 视频与来源是两条 SQL，并发写缓存时快照可能不同；按来源事实回填受影响组。
+        await db.execute(
+            text(
+                """
+                UPDATE aggregated_videos av
+                SET source_count = counts.cnt
+                FROM (
+                    SELECT s.aggregated_video_id, count(*) AS cnt
+                    FROM aggregated_sources s
+                    JOIN aggregated_videos v2
+                      ON v2.id = s.aggregated_video_id
+                    WHERE v2.norm_title = ANY(CAST(:norm_titles AS text[]))
+                    GROUP BY s.aggregated_video_id
+                ) counts
+                WHERE av.id = counts.aggregated_video_id
+                  AND av.source_count <> counts.cnt
+                """
+            ),
+            title_param,
+        )
+        await db.execute(
+            text(
+                """
+                DELETE FROM aggregated_videos av
+                WHERE av.norm_title = ANY(CAST(:norm_titles AS text[]))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM aggregated_sources s
+                      WHERE s.aggregated_video_id = av.id
+                  )
+                """
+            ),
+            title_param,
+        )
 
-        # 4. 插入 aggregated_videos，用 RETURNING 取回 id
-        id_map: dict[tuple[str, int | None], int] = {}
-        for i in range(0, len(sorted_items), _INSERT_BATCH):
-            batch = sorted_items[i : i + _INSERT_BATCH]
-            video_rows = []
-            for norm, year, item, lu in batch:
-                video_rows.append({
-                    "title": item["title"],
-                    "year": item["year"],
-                    "poster_url": item["poster_url"],
-                    "norm_title": norm,
-                    "latest_updated_at": lu or None,
-                    "source_count": len(item["sources"]),
-                    "cached_at": now,
-                })
-
-            # 用 upsert 兜底：清理/爬虫可能并发写同一 (norm_title, year)，
-            # 单纯 INSERT 会撞唯一索引导致整次增量失败（线上已多次出现）。
+        video_rows = (
             await db.execute(
                 text(
-                    """
-                    INSERT INTO aggregated_videos
-                        (title, year, poster_url, norm_title, latest_updated_at,
-                         source_count, cached_at)
-                    VALUES (:title, :year, :poster_url, :norm_title,
-                            :latest_updated_at, :source_count, :cached_at)
-                    ON CONFLICT (norm_title, (COALESCE(year, -1)))
-                    DO UPDATE SET
-                        title = EXCLUDED.title,
-                        year = EXCLUDED.year,
-                        poster_url = EXCLUDED.poster_url,
-                        latest_updated_at = EXCLUDED.latest_updated_at,
-                        source_count = EXCLUDED.source_count,
-                        cached_at = EXCLUDED.cached_at
-                    """
+                    "SELECT id, norm_title, year FROM aggregated_videos "
+                    "WHERE norm_title = ANY(CAST(:norm_titles AS text[]))"
                 ),
-                video_rows,
+                title_param,
             )
-
-            batch_norms = {row["norm_title"] for row in video_rows}
-            id_rows = (
-                await db.execute(
-                    select(
-                        AggregatedVideoV3.id,
-                        AggregatedVideoV3.norm_title,
-                        AggregatedVideoV3.year,
-                    ).where(AggregatedVideoV3.norm_title.in_(batch_norms))
-                )
-            ).all()
-            for row in id_rows:
-                id_map[(row[1], row[2])] = row[0]
-
-        # 5. 插入 aggregated_sources
-        source_rows = []
-        for norm, year, item, _ in sorted_items:
-            vid = id_map.get((norm, year))
-            if vid is None:
-                continue
-            for s in item["sources"]:
-                source_rows.append({
-                    "aggregated_video_id": vid,
-                    "site_id": s["site_id"],
-                    "original_id": s["original_id"],
-                    "site_name": s.get("site_name"),
-                    "type_name": s.get("type"),
-                    "type_id": s.get("type_id"),
-                    "remote_category_id": remote_id_map.get(
-                        (s.get("site_id"), str(s.get("type_id")))
-                    ),
-                    "remarks": s.get("remarks"),
-                    "updated_at": s.get("updated_at"),
-                })
-                if len(source_rows) >= _INSERT_BATCH:
-                    await db.execute(src_table.insert(), source_rows)
-                    source_rows = []
-        if source_rows:
-            await db.execute(src_table.insert(), source_rows)
-
-        # 新视频 ID 已确定，直接由来源事实维护唯一分类投影。
-        await recompute_video_categories(db, list(id_map.values()))
+        ).all()
+        video_ids = [int(row[0]) for row in video_rows]
+        if video_ids:
+            await recompute_video_categories(db, video_ids)
 
         from app.services.catalog.category_links import refresh_remote_source_counts
 
+        site_rows = (
+            await db.execute(
+                text(
+                    "SELECT DISTINCT site_id FROM video_cache "
+                    "WHERE norm_title = ANY(CAST(:norm_titles AS text[]))"
+                ),
+                title_param,
+            )
+        ).all()
         affected_sites = sorted(
-            {
-                int(s["site_id"])
-                for _, _, item, _ in sorted_items
-                for s in item["sources"]
-                if s.get("site_id") is not None
-            }
+            {int(row[0]) for row in site_rows if row[0] is not None}
         )
-        await refresh_remote_source_counts(db, affected_sites)
+        if affected_sites:
+            await refresh_remote_source_counts(db, affected_sites)
         await db.commit()
 
         # 新聚合结果入补全队列：worker 按 work_key 判断，已补全的会直接跳过，
@@ -1041,14 +1021,18 @@ async def incrementally_update_aggregated_tables(
             from app.services.enrichment import enqueue_works
 
             queued = enqueue_works(
-                [(norm, year) for norm, year, _item, _lu in sorted_items]
+                [(row[1], row[2]) for row in video_rows]
             )
             if queued:
                 logger.info("补全队列新增 %d 个作品", queued)
         except Exception:
             logger.warning("补全入队失败（不影响聚合）", exc_info=True)
 
-        logger.info("增量聚合完成: videos=%d, sources=%d", len(sorted_items), sum(len(item["sources"]) for _, _, item, _ in sorted_items))
+        logger.info(
+            "增量聚合完成: videos=%d, sources=%d",
+            len(video_rows),
+            int(source_result.rowcount or 0),
+        )
         return True
 
     except Exception as exc:

@@ -387,7 +387,10 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
 - 列表请求读取 `aggregation_generation` 失败/成功结果增加 5 秒短缓存；
 - 聚合影子表重建显式 `ANALYZE`，并在建索引会话内临时提高
   `maintenance_work_mem`（只影响重建会话，不改全局配置）。
+- 增量聚合改为 SQL 集合运算：抽出共享的 `aggregation_sql.py`，按 dirty 的
+  `norm_title` 数组过滤 `video_cache`，在同一事务内完成删除旧组、视频/来源写入、
+  受影响组 `source_count` 对账、分类投影和远端计数刷新；与全量重建复用同一组 CTE。
 
-本批未实施、仍作为后续候选：增量聚合 SQL 集合化、hidden 投影增量维护、
+本批未实施、仍作为后续候选：hidden 投影增量维护、
 home-sections/discovery related 读取缓存、索引精简/partial index、维护任务历史裁剪、
 PostgreSQL 参数与 SSD 迁移、全量刮削与聚合 worker 的锁粒度调整。
