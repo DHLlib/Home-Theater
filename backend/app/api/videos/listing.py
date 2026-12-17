@@ -15,6 +15,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.constants import HOME_SECTIONS_CACHE_TTL_SECONDS
 from app.db import get_db
 from app.models import (
     AggregatedSource,
@@ -33,6 +34,10 @@ from app.schemas import (
     SourceRef,
 )
 
+from app.services.catalog.cache_events import (
+    register_category_cache_invalidator,
+    register_hidden_cache_invalidator,
+)
 from app.services.catalog.video_query import hidden_keep_clauses
 
 from .common import (
@@ -57,10 +62,35 @@ from .common import (
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 
+_home_sections_cache: tuple[float, bytes] | None = None
+
+
+def invalidate_home_sections_cache() -> None:
+    global _home_sections_cache
+    _home_sections_cache = None
+
+
+register_category_cache_invalidator(invalidate_home_sections_cache)
+register_hidden_cache_invalidator(invalidate_home_sections_cache)
+
+
+def _home_sections_json(payload: HomeSectionsResponse) -> Response:
+    global _home_sections_cache
+    response = fast_json(payload)
+    _home_sections_cache = (time.monotonic(), response.body)
+    return response
+
 
 @router.get("/home-sections")
 async def home_sections(db: AsyncSession = Depends(get_db)) -> Response:
     """按顶级分类返回最新视频；顶级分类按系统分类排序动态生成。"""
+    cached = _home_sections_cache
+    if (
+        cached is not None
+        and time.monotonic() - cached[0] < HOME_SECTIONS_CACHE_TTL_SECONDS
+    ):
+        return Response(content=cached[1], media_type="application/json")
+
     system_by_name, system_by_id, site_mappings = await _load_category_filter_maps(db)
 
     top_categories = {
@@ -89,7 +119,7 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> Response:
             system_to_home[info["id"]] = home_category
 
     if not system_to_home:
-        return fast_json(HomeSectionsResponse(sections=[]))
+        return _home_sections_json(HomeSectionsResponse(sections=[]))
 
     category_values = values(
         column("system_id", Integer),
@@ -152,7 +182,7 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> Response:
         )
         rows.extend((dated + undated)[:HOME_SECTION_SCAN_LIMIT])
     if not rows:
-        return fast_json(HomeSectionsResponse(sections=[]))
+        return _home_sections_json(HomeSectionsResponse(sections=[]))
 
     source_rows = (
         await db.execute(
@@ -205,7 +235,7 @@ async def home_sections(db: AsyncSession = Depends(get_db)) -> Response:
 
     all_items = [item for items in grouped.values() for item in items]
     await _enrich_poster_urls(db, all_items)
-    return fast_json(
+    return _home_sections_json(
         HomeSectionsResponse(
             sections=[
                 HomeSection(category=category, items=grouped[category])

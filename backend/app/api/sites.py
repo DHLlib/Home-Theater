@@ -31,6 +31,10 @@ from app.services.operations.channel import get_channel_limiter
 from app.services.sources.health import probe as health_probe
 from app.services.sites.site_urls import site_name_key, site_url_key
 from app.services.catalog.category_links import refresh_site_remote_categories
+from app.services.catalog.cache_events import (
+    invalidate_category_caches,
+    invalidate_hidden_caches,
+)
 
 router = APIRouter(prefix="/sites", tags=["sites"])
 logger = logging.getLogger(__name__)
@@ -209,8 +213,10 @@ async def update_site(site_id: int, patch: SitePatch, db: AsyncSession = Depends
         )
 
         invalidate_hidden_video_cache()
-        # 统计与分类过滤缓存都依赖站点启用状态
         invalidate_category_filter_cache()
+        # 统计与分类过滤缓存都依赖站点启用状态
+        invalidate_hidden_caches()
+        invalidate_category_caches()
 
     # 站点从禁用变为启用时，后台触发全量刮削即时补全
     if db_site.enabled and not was_enabled and scheduler_module.crawler:

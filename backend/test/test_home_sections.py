@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 
 from app.api.videos import common as videos_module
+from app.api.videos import listing as videos_listing
 from app.api.videos import router
 from app.db import get_db
 from app.models import (
@@ -22,9 +23,11 @@ from app.models import (
 def _reset_category_caches():
     videos_module._category_filter_cache = None
     videos_module._category_filter_cache_ts = 0.0
+    videos_listing.invalidate_home_sections_cache()
     yield
     videos_module._category_filter_cache = None
     videos_module._category_filter_cache_ts = 0.0
+    videos_listing.invalidate_home_sections_cache()
 
 
 async def _get_home_sections(db) -> dict:
@@ -40,6 +43,29 @@ async def _get_home_sections(db) -> dict:
         response = await client.get("/api/videos/home-sections")
     assert response.status_code == 200
     return response.json()
+
+
+async def test_home_sections_cache_hit_and_invalidation(monkeypatch):
+    calls = 0
+
+    async def fake_filter_maps(db):
+        nonlocal calls
+        calls += 1
+        return {}, {}, {}
+
+    monkeypatch.setattr(
+        videos_listing, "_load_category_filter_maps", fake_filter_maps
+    )
+
+    first = await _get_home_sections(None)
+    second = await _get_home_sections(None)
+    assert first == second == {"sections": []}
+    assert calls == 1
+
+    videos_listing.invalidate_home_sections_cache()
+    third = await _get_home_sections(None)
+    assert third == {"sections": []}
+    assert calls == 2
 
 
 async def _make_site(db, site_id: int = 1, enabled: bool = True) -> Site:

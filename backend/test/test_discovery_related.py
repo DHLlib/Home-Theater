@@ -2,6 +2,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from app.api import discovery as discovery_module
 from app.api.discovery import router as discovery_router
 from app.db import get_db
 from app.models import (
@@ -16,6 +17,13 @@ from app.services.discovery.relations import (
     related_for_video,
 )
 from app.services.enrichment.service import work_key
+
+
+@pytest.fixture(autouse=True)
+def _reset_related_cache():
+    discovery_module.invalidate_related_cache()
+    yield
+    discovery_module.invalidate_related_cache()
 
 
 def _video(title: str, year: int | None, sources: int = 1) -> AggregatedVideoV3:
@@ -64,6 +72,34 @@ async def test_meta_by_title_uses_stable_key(db_session):
             "/api/discovery/meta", params={"title": "不存在的片名"}
         )
         assert missing.status_code == 404
+
+
+async def test_related_endpoint_cache_hit_and_invalidation(db_session, monkeypatch):
+    calls: list[int] = []
+
+    async def fake_related(db, video_id, limit):
+        calls.append(video_id)
+        return {"seed": {"id": video_id}, "nodes": []}
+
+    monkeypatch.setattr(discovery_module, "related_for_video", fake_related)
+    async with _api_client(db_session) as client:
+        first = await client.get(
+            "/api/discovery/related/7", params={"limit": 5}
+        )
+        second = await client.get(
+            "/api/discovery/related/7", params={"limit": 5}
+        )
+        assert first.status_code == 200
+        assert second.status_code == 200
+        assert first.json() == second.json()
+        assert calls == [7]
+
+        discovery_module.invalidate_related_cache()
+        third = await client.get(
+            "/api/discovery/related/7", params={"limit": 5}
+        )
+        assert third.status_code == 200
+        assert calls == [7, 7]
 
 
 def _meta(
@@ -449,4 +485,3 @@ async def test_generic_keywords_do_not_connect_unrelated_works(
     assert titles == ["苍穹浩瀚 第一季"]
     assert result["nodes"][0]["shared_genres"] == ["科幻"]
     assert "based on novel or book" not in result["nodes"][0]["shared_keywords"]
-

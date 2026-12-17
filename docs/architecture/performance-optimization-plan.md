@@ -393,7 +393,10 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
   受影响组 `source_count` 对账、分类投影和远端计数刷新；与全量重建复用同一组 CTE。
 - hidden 投影增量维护：`refresh_hidden_videos_for_ids` 在分类重算事务内更新受影响
   视频的 hidden 成员资格；全量刷新 SQL 的站点条件改为单次 `bool_and` 聚合。
+- 读取缓存：`/api/videos/home-sections` 增加 10 秒响应缓存，
+  `/api/discovery/related/{video_id}` 增加 60 秒、256 条 LRU 缓存；
+  两者都注册现有分类/隐藏缓存失效事件，站点与系统分类 API 同时广播失效。
 
-本批未实施、仍作为后续候选：home-sections/discovery related 读取缓存、
-索引精简/partial index、维护任务历史裁剪、
+本批未实施、仍作为后续候选：列表 probe 合并、索引精简/partial index、
+维护任务历史裁剪、
 PostgreSQL 参数与 SSD 迁移、全量刮削与聚合 worker 的锁粒度调整。
