@@ -21,6 +21,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.constants import (
+    HIDDEN_GENERATION_CACHE_TTL_SECONDS,
+    HIDDEN_REFRESH_INTERVAL_SECONDS,
+)
 from app.db import async_session_factory
 from app.models import Site
 from app.schemas import AggregatedListResponse
@@ -110,7 +114,7 @@ async def _evict_video_cache_overflow(db) -> None:
 # 重建统一交给后台单飞任务（事件触发 + 5 分钟兜底）。
 # ------------------------------------------------------------------
 
-_HIDDEN_REFRESH_INTERVAL = 300.0  # 兜底后台刷新间隔（秒）
+_HIDDEN_REFRESH_INTERVAL = HIDDEN_REFRESH_INTERVAL_SECONDS  # 兜底后台刷新间隔（秒）
 _HIDDEN_REFRESH_DEBOUNCE = 0.5  # 启停事件后的合并延迟（秒）
 _HIDDEN_REFRESH_RETRIES = 3
 _HIDDEN_LOCK_TIMEOUT = "5s"  # 与聚合的级联删除抢锁时让位，不拖成长事务
@@ -122,6 +126,7 @@ _hidden_refresh_task: asyncio.Task | None = None
 _hidden_stale = True
 _hidden_backoff_until = 0.0
 _hidden_generation: int | None = None
+_hidden_generation_checked_at = 0.0
 
 _HIDDEN_NEEDED_SQL = text(
     """
@@ -182,6 +187,13 @@ def _mark_hidden_refreshed() -> None:
 async def _sync_hidden_generation(db: AsyncSession) -> None:
     """换表进程可能是 CLI：用持久化 generation 让其他进程的缓存随之失效。"""
     global _hidden_generation, _hidden_cache, _hidden_stale
+    global _hidden_generation_checked_at
+    now = time.monotonic()
+    if (
+        _hidden_generation is not None
+        and now - _hidden_generation_checked_at < HIDDEN_GENERATION_CACHE_TTL_SECONDS
+    ):
+        return
     raw = await db.scalar(
         text(
             "SELECT value FROM app_config "
@@ -192,6 +204,7 @@ async def _sync_hidden_generation(db: AsyncSession) -> None:
         current = int(raw)
     except (TypeError, ValueError):
         current = 0
+    _hidden_generation_checked_at = time.monotonic()
     if _hidden_generation is None:
         _hidden_generation = current
         return

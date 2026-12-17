@@ -21,6 +21,7 @@ from datetime import date, datetime, timezone
 from sqlalchemy import case, func, select
 from sqlalchemy.dialects.postgresql import insert as insert_cls
 
+from app.constants import CRAWLER_STATS_MIN_INTERVAL_SECONDS
 from app.models import (
     AggregatedVideoV3,
     AppConfig,
@@ -238,8 +239,8 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
     - 每次计算时追加一个历史快照到 crawler_stats_history
     """
     async with db_factory() as db:
-        # --- 15 分钟间隔控制 ---
-        MIN_INTERVAL_SECONDS = 15 * 60
+        # --- 刷新间隔控制 ---
+        MIN_INTERVAL_SECONDS = CRAWLER_STATS_MIN_INTERVAL_SECONDS
         if not force:
             cache_result = await db.execute(
                 select(AppConfig).where(AppConfig.key == stats_key)
@@ -276,6 +277,7 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
                         else_=0,
                     )
                 ).label("failed_cnt"),
+                func.max(VideoCache.source_updated_at).label("last_updated"),
             )
             .group_by(VideoCache.site_id)
         )
@@ -308,26 +310,18 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
                 }
             )
 
-        # 全局统计
-        global_result = await db.execute(
-            select(
-                func.count().label("total"),
-                func.sum(case((VideoCache.has_detail.is_(True), 1), else_=0)).label(
-                    "with_detail"
-                ),
-                func.max(VideoCache.source_updated_at).label("last_updated"),
-            ).select_from(VideoCache)
-        )
-        global_row = global_result.one()
-
         # 聚合后视频数
         aggregated_count_result = await db.execute(
             select(func.count()).select_from(AggregatedVideoV3)
         )
         aggregated_count = aggregated_count_result.scalar_one() or 0
 
-        total = global_row.total or 0
-        with_detail = int(global_row.with_detail or 0)
+        # 站点分组已覆盖全部视频，全局数字直接由站点行汇总，避免第二次全表扫描。
+        total = sum(int(r.cnt or 0) for r in site_rows)
+        with_detail = sum(int(r.detail_cnt or 0) for r in site_rows)
+        last_updated = max(
+            (r.last_updated for r in site_rows if r.last_updated), default=None
+        )
         without_detail_all = total - with_detail
         # 禁用站点不会再被补全：全局“未补全”只统计启用站点；
         # 禁用站点遗留单独给出，避免看板把永远不会执行的数据算成待办。
@@ -349,7 +343,7 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
             "upstream_failed": upstream_failed,
             "disabled_without_detail": disabled_without_detail,
             "aggregated_count": aggregated_count,
-            "last_updated_at": global_row.last_updated,
+            "last_updated_at": last_updated,
             "computed_at": _utcnow().isoformat(),
         }
 
@@ -370,7 +364,7 @@ async def update_stats_cache(db_factory, stats_key: str, *, force: bool = False)
 
         # --- 保存历史快照（同一事务） ---
         await append_history_snapshot(
-            db, global_row.total or 0, int(global_row.with_detail or 0)
+            db, total, with_detail
         )
 
         await db.commit()

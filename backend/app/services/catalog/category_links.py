@@ -246,10 +246,12 @@ async def refresh_remote_source_counts(
 ) -> int:
     """Refresh the denormalized source_count read model for remote categories."""
     site_filter = ""
+    subquery_site_filter = ""
     params: dict = {}
     if site_ids:
         params["site_ids"] = sorted({int(site_id) for site_id in site_ids})
         site_filter = "AND rc.site_id = ANY(CAST(:site_ids AS integer[]))"
+        subquery_site_filter = "AND site_id = ANY(CAST(:site_ids AS integer[]))"
     await db.execute(
         text(
             f"""
@@ -269,6 +271,7 @@ async def refresh_remote_source_counts(
                 SELECT site_id, type_id, count(*) AS cnt
                 FROM aggregated_sources
                 WHERE type_id IS NOT NULL
+                  {subquery_site_filter}
                 GROUP BY site_id, type_id
             ) c
             WHERE rc.site_id = c.site_id

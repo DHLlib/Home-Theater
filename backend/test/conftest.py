@@ -80,6 +80,8 @@ def _isolate_maintenance_dependencies(monkeypatch):
     videos_common._hidden_cache = None
     videos_common._hidden_stale = True
     videos_common._hidden_backoff_until = 0.0
+    videos_common._hidden_generation = None
+    videos_common._hidden_generation_checked_at = 0.0
     # 上一个测试可能排了后台重建任务，不能让它跑在下一个测试的库上。
     pending_hidden_refresh = videos_common._hidden_refresh_task
     if pending_hidden_refresh is not None and not pending_hidden_refresh.done():

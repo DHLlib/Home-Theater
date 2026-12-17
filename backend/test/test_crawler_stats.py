@@ -53,3 +53,39 @@ async def test_stats_separate_disabled_legacy(db_session):
     assert by_id[1]["upstream_failed"] == 1
     assert by_id[2]["enabled"] is False
     assert by_id[2]["without_detail"] == 3
+
+
+async def test_stats_last_updated_uses_latest_source_timestamp(db_session):
+    db_session.add(Site(id=1, name="站点", base_url="http://a.test", enabled=True))
+    db_session.add_all(
+        [
+            VideoCache(
+                site_id=1,
+                original_id="u1",
+                title="U1",
+                has_detail=True,
+                source_updated_at="2025-01-01 10:00:00",
+            ),
+            VideoCache(
+                site_id=1,
+                original_id="u2",
+                title="U2",
+                has_detail=False,
+                source_updated_at="2025-02-02 20:00:00",
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    await update_stats_cache(async_session_factory, "crawler_stats", force=True)
+
+    row = (
+        await db_session.execute(
+            select(AppConfig).where(AppConfig.key == "crawler_stats")
+        )
+    ).scalar_one()
+    stats = json.loads(row.value)
+    assert stats["total"] == 2
+    assert stats["with_detail"] == 1
+    assert stats["pending_detail"] == 1
+    assert stats["last_updated_at"] == "2025-02-02 20:00:00"

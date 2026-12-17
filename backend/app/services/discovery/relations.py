@@ -17,7 +17,10 @@ from collections import Counter
 from sqlalchemy import ARRAY, Text, cast, func, or_, select, text
 from sqlalchemy.orm import noload
 
-from app.constants import TMDB_SKIP_TYPE_KEYWORDS
+from app.constants import (
+    RELATION_STATS_REFRESH_SECONDS,
+    TMDB_SKIP_TYPE_KEYWORDS,
+)
 from app.models import (
     AggregatedSource,
     AggregatedVideoV3,
@@ -1248,7 +1251,9 @@ async def warm_stats(*, force: bool = False) -> None:
         logger.warning("相关性词频统计预热失败", exc_info=True)
 
 
-async def stats_refresh_loop(interval_seconds: int = 2 * 3600) -> None:
+async def stats_refresh_loop(
+    interval_seconds: int = RELATION_STATS_REFRESH_SECONDS,
+) -> None:
     """周期刷新词频统计；TTL 未到也强制重算，避免下一个请求冷启动。"""
     while True:
         await asyncio.sleep(interval_seconds)

@@ -27,6 +27,7 @@ from app.constants import (
     AGGREGATION_REBUILD_BUCKET_TARGET_ROWS,
     AGGREGATION_REBUILD_HEARTBEAT_SECONDS,
     AGGREGATION_REBUILD_LOCK_TIMEOUT,
+    AGGREGATION_REBUILD_MAINTENANCE_WORK_MEM,
     AGGREGATION_REBUILD_MAX_BUCKETS,
     AGGREGATION_REBUILD_STATE_KEY,
     AGGREGATION_REBUILD_SWAP_ATTEMPTS,
@@ -1066,12 +1067,19 @@ async def _run_swap(
                 await db.execute(
                     text(f"SET LOCAL lock_timeout = '{AGGREGATION_REBUILD_LOCK_TIMEOUT}'")
                 )
+                await db.execute(
+                    text(
+                        "SET LOCAL maintenance_work_mem = "
+                        f"'{AGGREGATION_REBUILD_MAINTENANCE_WORK_MEM}'"
+                    )
+                )
                 # 先构建分类投影（含索引/FK），再换表；全部在同一个 projection 锁内。
                 await db.execute(text("DELETE FROM video_categories_next"))
                 await db.execute(text(_INSERT_CATEGORIES_SQL))
                 await _create_primary_keys(db, _SHADOW_CATEGORIES)
                 await _create_indexes(db, _SHADOW_CATEGORIES)
                 await _create_foreign_keys(db, _SHADOW_CATEGORIES)
+                await db.execute(text("ANALYZE video_categories_next"))
                 stats = await _assert_shadow_valid(db)
                 if progress:
                     await _maybe_progress(
@@ -1306,8 +1314,15 @@ async def run_aggregation_rebuild(
                 factory, run_id=run_id, phase="videos_indexes", heartbeat_at=time.time()
             )
             async with factory() as db:
+                await db.execute(
+                    text(
+                        "SET LOCAL maintenance_work_mem = "
+                        f"'{AGGREGATION_REBUILD_MAINTENANCE_WORK_MEM}'"
+                    )
+                )
                 await _create_primary_keys(db, _SHADOW_VIDEOS)
                 await _create_indexes(db, _SHADOW_VIDEOS)
+                await db.execute(text("ANALYZE aggregated_videos_next"))
                 await db.commit()
             completed_units += 1
 
@@ -1360,11 +1375,18 @@ async def run_aggregation_rebuild(
                 factory, run_id=run_id, phase="finalize", heartbeat_at=time.time()
             )
             async with factory() as db:
+                await db.execute(
+                    text(
+                        "SET LOCAL maintenance_work_mem = "
+                        f"'{AGGREGATION_REBUILD_MAINTENANCE_WORK_MEM}'"
+                    )
+                )
                 await _cleanup_shadow_sources(db)
                 await _create_primary_keys(db, _SHADOW_SOURCES)
                 await _create_unique_constraints(db, _SHADOW_SOURCES)
                 await _create_indexes(db, _SHADOW_SOURCES)
                 await _create_foreign_keys(db, _SHADOW_SOURCES)
+                await db.execute(text("ANALYZE aggregated_sources_next"))
                 await db.commit()
             completed_units += 1
 

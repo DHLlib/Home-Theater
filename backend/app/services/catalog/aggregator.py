@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Any, Iterable
@@ -18,6 +19,7 @@ from sqlalchemy.orm import selectinload
 
 from app.constants import (
     NON_WORK_TITLE_PATTERN,
+    RECOMMENDED_VIDEOS_REFRESH_INTERVAL_SECONDS,
     VIDEO_CACHE_NORM_TITLE_VERSION,
     VIDEO_CACHE_NORM_TITLE_VERSION_KEY,
 )
@@ -313,6 +315,7 @@ _SOURCE_ROWS_SELECT = """WITH
            AND rc.remote_id = sr.type_id::text"""
 
 _aggregated_refresh_lock = asyncio.Lock()
+_last_recommended_refresh_at = float("-inf")
 
 # 跨进程互斥：asyncio.Lock 只在单进程内有效，两个后端进程同时重建聚合表时会
 # 互相覆盖 DELETE/INSERT，产生大量重复聚合行（历史事故：117k 组重复）。
@@ -1225,6 +1228,7 @@ async def refresh_aggregated_view(
     同一时间只允许一个刷新任务执行。
     如果全局操作锁被占用（删除站点/全量刮削/补全 videolist），跳过本次刷新。
     """
+    global _last_recommended_refresh_at
     # 检查全局操作锁
     current_op = is_operation_in_progress()
     if current_op:
@@ -1253,7 +1257,16 @@ async def refresh_aggregated_view(
                     return False
                 # 全量重建已在 rebuild_aggregated_tables 里回填过视频级分类，
                 # 这里不要再补一遍（21 万行 ×2 会把重建时间拖长一倍）。
+                if affected_norm_titles:
+                    now = time.monotonic()
+                    if (
+                        now - _last_recommended_refresh_at
+                        < RECOMMENDED_VIDEOS_REFRESH_INTERVAL_SECONDS
+                    ):
+                        return True
                 ok2 = await rebuild_recommended_videos(db)
+                if ok2:
+                    _last_recommended_refresh_at = time.monotonic()
                 return ok2
             except Exception as exc:
                 logger.exception("刷新聚合缓存失败: %s", exc)

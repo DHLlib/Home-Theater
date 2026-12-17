@@ -547,3 +547,69 @@ async def test_category_settings_api_overview_attach_and_detach(db_session):
         ) == 0
         await db_session.refresh(video)
         assert await _video_category_name(db_session, video.id) is None
+
+
+async def test_refresh_remote_source_counts_filters_by_site(db_session):
+    await _site(db_session, 1)
+    await _site(db_session, 2)
+    db_session.add(
+        AggregatedVideoV3(
+            id=1,
+            title="片",
+            norm_title="片",
+            year=2024,
+            source_count=2,
+        )
+    )
+    db_session.add_all(
+        [
+            AggregatedSource(
+                aggregated_video_id=1,
+                site_id=1,
+                original_id="a",
+                type_id=5,
+            ),
+            AggregatedSource(
+                aggregated_video_id=1,
+                site_id=2,
+                original_id="b",
+                type_id=6,
+            ),
+            SiteRemoteCategory(
+                site_id=1,
+                remote_id="5",
+                name="动作",
+                source_count=99,
+            ),
+            SiteRemoteCategory(
+                site_id=2,
+                remote_id="6",
+                name="喜剧",
+                source_count=99,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    await category_links.refresh_remote_source_counts(db_session, [1])
+    await db_session.commit()
+    counts = {
+        (row.site_id, row.remote_id): row.source_count
+        for row in (
+            await db_session.execute(select(SiteRemoteCategory))
+        ).scalars().all()
+    }
+    assert counts[(1, "5")] == 1
+    # 只刷新站点 1；站点 2 暂未被触碰
+    assert counts[(2, "6")] == 99
+
+    await category_links.refresh_remote_source_counts(db_session)
+    await db_session.commit()
+    counts = {
+        (row.site_id, row.remote_id): row.source_count
+        for row in (
+            await db_session.execute(select(SiteRemoteCategory))
+        ).scalars().all()
+    }
+    assert counts[(1, "5")] == 1
+    assert counts[(2, "6")] == 1

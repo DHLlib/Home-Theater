@@ -1,6 +1,6 @@
 # 性能优化方案：SQL、索引、缓存与并发调度
 
-> 状态：方案评审（2026-12-16，未实施）
+> 状态：方案评审（2026-12-16）；2026-12-17 决定不改 PostgreSQL 配置/数据盘，仅实施软件部分，第一批已完成
 > 适用：FastAPI + PostgreSQL 16 + React 前端；当前按单进程部署理解
 > 关联：`docs/architecture/aggregation-rebuild-plan.md`、`AGENTS.md` §9、§15
 
@@ -374,3 +374,20 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
 5. 全量刮削锁是否允许放宽，以及允许哪些操作与聚合 worker 并发；
 6. TMDB 数据是否清理/归档（会影响 Explore 数据和统计）；
 7. 本方案从第几批开始实施，以及是否先在真实库副本做基准对比。
+
+## 10. 软件部分实施记录（2026-12-17）
+
+按“不改 PostgreSQL 配置、不迁移数据盘、不重启 PostgreSQL”的范围，第一批已实施：
+
+- `refresh_remote_source_counts` 的站点过滤下推至聚合子查询；
+- `update_stats_cache` 合并为单次 `video_cache` 扫描，刷新间隔提高到 60 分钟；
+- 增量聚合的推荐表重建增加 60 秒最短间隔；
+- `hidden_videos` 兜底刷新间隔从 5 分钟提高到 15 分钟；
+- 关系词频统计强制刷新从 2 小时提高到 6 小时；
+- 列表请求读取 `aggregation_generation` 失败/成功结果增加 5 秒短缓存；
+- 聚合影子表重建显式 `ANALYZE`，并在建索引会话内临时提高
+  `maintenance_work_mem`（只影响重建会话，不改全局配置）。
+
+本批未实施、仍作为后续候选：增量聚合 SQL 集合化、hidden 投影增量维护、
+home-sections/discovery related 读取缓存、索引精简/partial index、维护任务历史裁剪、
+PostgreSQL 参数与 SSD 迁移、全量刮削与聚合 worker 的锁粒度调整。
