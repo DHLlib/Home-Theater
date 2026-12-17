@@ -2,7 +2,7 @@
 
 > 更新：2026-12-17
 > 范围：不改 PostgreSQL 配置、不迁移数据盘，先完成软件侧优化。
-> 分支：`perf/software-only-optimizations`
+> 分支：`perf/drop-unused-indexes`（P3b）；其余优化已合入 master
 
 ## 执行规则
 
@@ -26,8 +26,13 @@
   （`latest_updated_at DESC, id DESC`），并同步模型、启动 DDL 和影子重建索引清单。
   真实副本首屏列表查询由单列索引 + Incremental Sort 变为复合索引直扫
   （冷态首次约 188ms → 0.68ms；热态差异很小）。按用户确认只新增索引，不删除现有索引。
-- [ ] **P3b 冗余索引删除**：用户本轮只确认“加索引可以”，未确认执行
-  `DROP INDEX`；保留观察记录，等待单独确认。
+- [ ] **P3b 冗余索引删除（代码完成，待合并部署）**：移除
+  `ix_aggregated_videos_updated`、`ix_aggregated_videos_year`、
+  `ix_video_categories_updated`、`ix_aggregated_sources_site_type_id`、
+  `ix_aggregated_sources_site_type_video`、`ix_aggregated_sources_site_video`
+  的模型/启动/影子重建定义，并新增启动迁移逐项 `DROP INDEX IF EXISTS`；
+  生产库已通过 `DROP INDEX CONCURRENTLY` 删除这 6 个索引，服务接口验证正常；
+  代码仍需提交/合并部署，确保旧代码重启或旧影子重建不会把它们重新创建。
 - [x] **P4 并发锁粒度调整**：聚合 worker/刷新允许在全量刮削、videolist 补全、缓存清理、采集过滤清理期间继续消费；`delete_site_*` 及未列入白名单的操作继续阻塞（`971ffa8`）。
 - [x] **P5 关系统计刷新单飞**：per-provider 异步锁避免启动预热和并发首次请求重复全表扫描；当前已降频至 6 小时，持久化/物化表评估后暂不实施（`0e54e42`）。
 

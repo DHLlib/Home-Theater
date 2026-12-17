@@ -253,21 +253,9 @@ _INDEX_DDL = [
     ),
     (
         _SHADOW_VIDEOS,
-        "next_ix_aggregated_videos_updated",
-        "ix_aggregated_videos_updated",
-        "CREATE INDEX {index} ON {table} (latest_updated_at)",
-    ),
-    (
-        _SHADOW_VIDEOS,
         "next_ix_aggregated_videos_updated_id",
         "ix_aggregated_videos_updated_id",
         "CREATE INDEX {index} ON {table} (latest_updated_at DESC, id DESC)",
-    ),
-    (
-        _SHADOW_VIDEOS,
-        "next_ix_aggregated_videos_year",
-        "ix_aggregated_videos_year",
-        "CREATE INDEX {index} ON {table} (year)",
     ),
     (
         _SHADOW_VIDEOS,
@@ -324,25 +312,6 @@ _INDEX_DDL = [
     ),
     (
         _SHADOW_SOURCES,
-        "next_ix_aggregated_sources_site_type_id",
-        "ix_aggregated_sources_site_type_id",
-        "CREATE INDEX {index} ON {table} (site_id, type_name, id DESC)",
-    ),
-    (
-        _SHADOW_SOURCES,
-        "next_ix_aggregated_sources_site_type_video",
-        "ix_aggregated_sources_site_type_video",
-        "CREATE INDEX {index} ON {table} "
-        "(site_id, type_name) INCLUDE (aggregated_video_id, type_id)",
-    ),
-    (
-        _SHADOW_SOURCES,
-        "next_ix_aggregated_sources_site_video",
-        "ix_aggregated_sources_site_video",
-        "CREATE INDEX {index} ON {table} (site_id, aggregated_video_id)",
-    ),
-    (
-        _SHADOW_SOURCES,
         "next_ix_aggregated_sources_type_id",
         "ix_aggregated_sources_type_id",
         "CREATE INDEX {index} ON {table} (site_id, type_id)",
@@ -368,12 +337,6 @@ _INDEX_DDL = [
         "CREATE INDEX {index} ON {table} "
         "(category_id, latest_updated_at DESC NULLS LAST, video_id DESC)",
     ),
-    (
-        _SHADOW_CATEGORIES,
-        "next_ix_video_categories_updated",
-        "ix_video_categories_updated",
-        "CREATE INDEX {index} ON {table} (updated_at)",
-    ),
 ]
 
 _EXPECTED_INDEXES = {
@@ -381,9 +344,7 @@ _EXPECTED_INDEXES = {
         "aggregated_videos_pkey",
         "uix_aggregated_videos_norm_year",
         "ix_aggregated_videos_norm_title",
-        "ix_aggregated_videos_updated",
         "ix_aggregated_videos_updated_id",
-        "ix_aggregated_videos_year",
         "ix_aggregated_videos_year_desc",
         "ix_aggregated_videos_title_trgm",
         "ix_aggregated_videos_title_lower_pattern",
@@ -396,9 +357,6 @@ _EXPECTED_INDEXES = {
         "ix_agg_sources_video_cover",
         "ix_aggregated_sources_remote_category",
         "ix_aggregated_sources_site_id",
-        "ix_aggregated_sources_site_type_id",
-        "ix_aggregated_sources_site_type_video",
-        "ix_aggregated_sources_site_video",
         "ix_aggregated_sources_type_id",
         "ix_aggregated_sources_type_name",
     },
@@ -406,7 +364,6 @@ _EXPECTED_INDEXES = {
         "video_categories_pkey",
         "ix_video_categories_list",
         "ix_video_categories_list_desc",
-        "ix_video_categories_updated",
     },
 }
 

@@ -246,7 +246,6 @@ class VideoCategory(Base):
             text("latest_updated_at DESC NULLS LAST"),
             text("video_id DESC"),
         ),
-        Index("ix_video_categories_updated", "updated_at"),
     )
 
     video_id: Mapped[int] = mapped_column(
@@ -578,8 +577,6 @@ class AggregatedVideoV3(Base):
     """聚合视频中间表 v3（替代物化视图，PostgreSQL 下使用）。"""
     __tablename__ = "aggregated_videos"
     __table_args__ = (
-        Index("ix_aggregated_videos_updated", "latest_updated_at"),
-        Index("ix_aggregated_videos_year", "year"),
         Index(
             "ix_aggregated_videos_updated_id",
             text("latest_updated_at DESC"),

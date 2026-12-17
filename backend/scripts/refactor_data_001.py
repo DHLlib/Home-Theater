@@ -202,12 +202,6 @@ async def apply_schema() -> None:
         )
         await conn.execute(
             text(
-                "CREATE INDEX IF NOT EXISTS ix_video_categories_updated "
-                "ON video_categories (updated_at)"
-            )
-        )
-        await conn.execute(
-            text(
                 "CREATE UNIQUE INDEX IF NOT EXISTS uix_system_category_small_name "
                 "ON system_categories (name) WHERE parent_id IS NOT NULL"
             )

@@ -7,6 +7,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.config import settings
+from app.constants import OBSOLETE_AGGREGATE_INDEXES
 from app.models import Base
 
 TEST_DATABASE_URL = os.environ.get(
@@ -51,6 +52,8 @@ async def _prepare_database():
         await conn.execute(text("DROP FUNCTION IF EXISTS sync_video_categories_from_legacy()"))
         await conn.execute(text("DROP INDEX IF EXISTS ix_aggregated_videos_cat_updated"))
         await conn.execute(text("DROP INDEX IF EXISTS ix_aggregated_videos_category"))
+        for index_name in OBSOLETE_AGGREGATE_INDEXES:
+            await conn.execute(text(f"DROP INDEX IF EXISTS {index_name}"))
         await conn.execute(
             text("ALTER TABLE aggregated_videos DROP COLUMN IF EXISTS system_category")
         )

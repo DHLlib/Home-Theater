@@ -137,6 +137,14 @@ AGGREGATION_CONCURRENT_OPERATION_PREFIXES = (
     "cleanup_expired_",
 )
 AGGREGATION_CONCURRENT_OPERATIONS = frozenset({"ingest_filter_purge"})
+OBSOLETE_AGGREGATE_INDEXES = (
+    "ix_aggregated_videos_updated",
+    "ix_aggregated_videos_year",
+    "ix_video_categories_updated",
+    "ix_aggregated_sources_site_type_id",
+    "ix_aggregated_sources_site_type_video",
+    "ix_aggregated_sources_site_video",
+)
 HOME_SECTIONS_CACHE_TTL_SECONDS = 10.0        # 首页分区响应短缓存
 DISCOVERY_RELATED_CACHE_TTL_SECONDS = 60.0    # 探索页相关作品短缓存
 DISCOVERY_RELATED_CACHE_MAX_ENTRIES = 256     # 相关作品缓存条目上限

@@ -28,6 +28,7 @@ from app.api import (
     videos_cleanup,
 )
 from app.config import settings
+from app.constants import OBSOLETE_AGGREGATE_INDEXES
 from app.db import async_session_factory, engine, init_db
 from app.errors import ApiError, api_error_handler, generic_exception_handler, http_exception_handler
 from app.logging_config import setup_logging
@@ -279,37 +280,11 @@ async def _ensure_pg_trgm_indexes() -> None:
                     "ON aggregated_videos (lower(title) text_pattern_ops)"
                 )
             )
-            # 分类别名面板统计：按 type_name 分组数来源/站点。没有这个索引时
-            # 45 万行要 Seq Scan + 外排排序，冷启动 1.9s；有索引走 index-only scan，
-            # 降到 0.17s。
+            # 推荐表重建会按 type_name 取候选；保留该索引避免每次推荐刷新全表扫描。
             await conn.execute(
                 text(
                     "CREATE INDEX IF NOT EXISTS ix_aggregated_sources_type_name "
                     "ON aggregated_sources (type_name, site_id)"
-                )
-            )
-            # 站点分类映射工作台：按站点取类名统计 / 取每条类名的 3 个样例标题。
-            # 没有索引时单个站点要 1.8–2.7s（类名统计 657ms + 样本窗口 1.1s）。
-            await conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_aggregated_sources_site_type_id "
-                    "ON aggregated_sources (site_id, type_name, id DESC)"
-                )
-            )
-            # 覆盖索引：类名统计的 count(distinct aggregated_video_id) 与旧映射查询
-            # 都能走 index-only（657ms → 100ms，284ms → 70ms）
-            await conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_aggregated_sources_site_type_video "
-                    "ON aggregated_sources (site_id, type_name) "
-                    "INCLUDE (aggregated_video_id, type_id)"
-                )
-            )
-            # 站点视频数：count(distinct aggregated_video_id)（371ms → 26ms）
-            await conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_aggregated_sources_site_video "
-                    "ON aggregated_sources (site_id, aggregated_video_id)"
                 )
             )
             # 清除失效资源：按站点+游标统计剩余行数 / 分页取待检查项。
@@ -348,6 +323,20 @@ async def _ensure_pg_trgm_indexes() -> None:
         logger.info("pg_trgm 标题索引已就绪")
     except Exception as exc:
         logger.warning(f"创建 pg_trgm 标题索引失败: {exc}")
+
+
+async def _drop_obsolete_aggregate_indexes() -> None:
+    """升级时清理已退役的聚合索引，避免继续承担无用的写入/磁盘成本。"""
+    from sqlalchemy import text
+
+    log = logging.getLogger(__name__)
+    try:
+        async with engine.begin() as conn:
+            for name in OBSOLETE_AGGREGATE_INDEXES:
+                await conn.execute(text(f"DROP INDEX IF EXISTS {name}"))
+        log.info("退役聚合索引已清理")
+    except Exception as exc:
+        log.warning("清理退役聚合索引失败: %s", exc)
 
 
 async def _ensure_aggregated_unique_index_collation() -> None:
@@ -698,6 +687,7 @@ async def lifespan(app: FastAPI):
     await _ensure_video_cache_detail_failure_columns()
     await _ensure_recommended_video_id_column()
     await _ensure_pg_trgm_indexes()
+    await _drop_obsolete_aggregate_indexes()
     await _ensure_aggregated_unique_index_collation()
     async with async_session_factory() as db:
         await migrate_video_cache_norm_title(db)
