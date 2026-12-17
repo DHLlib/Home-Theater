@@ -37,6 +37,7 @@ from app.constants import (
     CRAWLER_QUEUE_CLAIM_STALE_SECONDS,
     CRAWLER_QUEUE_POLL_SECONDS,
     CRAWLER_QUEUE_RETRY_SECONDS,
+    MAINTENANCE_HISTORY_PRUNE_INTERVAL_SECONDS,
     PROBE_JITTER_SECONDS,
 )
 from app.db import async_session_factory
@@ -70,6 +71,7 @@ CHECK_MAX_INTERVAL = settings.check_max_interval  # 最大检测间隔（秒）
 CHECK_MISS_BACKOFF = 2  # 未命中时间隔乘数
 CHECK_FIRST_DELAY = 30  # 启动后首次更新检测延迟（秒）
 CHECK_LOOP_TICK = 60  # 维护循环 tick（秒）
+_next_history_prune_at = time.monotonic() + MAINTENANCE_HISTORY_PRUNE_INTERVAL_SECONDS
 
 FILL_STARTUP_DELAY = 60  # 启动后首次计算补全时间前的延迟（秒），避免启动风暴
 
@@ -192,11 +194,20 @@ async def _master_loop() -> None:
 
 async def _site_maintenance_loop() -> None:
     """站点维护循环：每 tick 只查找到期的站点并处理。"""
+    global _next_history_prune_at
     while True:
         try:
             await _tick_site_maintenance()
         except Exception:
             logger.exception("站点维护循环异常")
+        try:
+            if time.monotonic() >= _next_history_prune_at:
+                await maintenance_coordinator.prune_history()
+                _next_history_prune_at = (
+                    time.monotonic() + MAINTENANCE_HISTORY_PRUNE_INTERVAL_SECONDS
+                )
+        except Exception:
+            logger.exception("维护任务历史裁剪异常")
         await asyncio.sleep(CHECK_LOOP_TICK)
 
 

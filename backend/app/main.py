@@ -680,6 +680,10 @@ async def lifespan(app: FastAPI):
     await fill_status_tracker.recover_interrupted(async_session_factory)
     # 统一维护任务同理：queued/running 的遗留任务标记 interrupted
     await maintenance_coordinator.recover_interrupted()
+    try:
+        await maintenance_coordinator.prune_history()
+    except Exception:
+        logging.getLogger(__name__).warning("维护任务历史裁剪失败", exc_info=True)
     await _fix_postgres_sequences()
     await _ensure_progress_unique_index()
     await _reset_legacy_category_data()

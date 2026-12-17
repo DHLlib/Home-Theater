@@ -6,6 +6,7 @@ mock notify_sender（不触真实 PostgreSQL NOTIFY）与 crawler / cleanup 执�
 """
 import asyncio
 import json
+from datetime import timedelta
 
 import httpx
 import pytest
@@ -448,6 +449,89 @@ async def test_recover_interrupted(coordinator, db_session):
     ).scalar_one()
     assert task.state == "interrupted"
     assert task.finished_at is not None
+
+
+async def test_prune_history_keeps_recent_and_active(
+    coordinator, db_session, monkeypatch
+):
+    monkeypatch.setattr(maintenance_mod, "MAINTENANCE_JOB_RETENTION_DAYS", 7)
+    monkeypatch.setattr(maintenance_mod, "MAINTENANCE_JOB_RETENTION_MAX", 2)
+    now = _utcnow()
+    recent1 = "recent-1" * 4
+    recent2 = "recent-2" * 4
+    recent3 = "recent-3" * 4
+    old = "old-job!" * 4
+    active = "active!!" * 4
+    db_session.add_all(
+        [
+            MaintenanceJob(
+                id=recent1,
+                kind="crawl.full",
+                state="done",
+                created_at=now - timedelta(hours=1),
+                finished_at=now - timedelta(hours=1),
+            ),
+            MaintenanceJob(
+                id=recent2,
+                kind="detail.fill",
+                state="failed",
+                created_at=now - timedelta(hours=2),
+                finished_at=now - timedelta(hours=2),
+            ),
+            MaintenanceJob(
+                id=recent3,
+                kind="cache.cleanup",
+                state="done",
+                created_at=now - timedelta(hours=3),
+                finished_at=now - timedelta(hours=3),
+            ),
+            MaintenanceJob(
+                id=old,
+                kind="crawl.full",
+                state="done",
+                created_at=now - timedelta(days=10),
+                finished_at=now - timedelta(days=10),
+            ),
+            MaintenanceJob(
+                id=active,
+                kind="crawl.full",
+                state="running",
+                created_at=now - timedelta(days=20),
+            ),
+            MaintenanceTask(
+                id="keep-task",
+                job_id=recent1,
+                kind="crawl.full",
+                state="done",
+                created_at=now,
+            ),
+            MaintenanceTask(
+                id="old-task",
+                job_id=old,
+                kind="crawl.full",
+                state="done",
+                created_at=now,
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    assert await coordinator.prune_history() == 2
+
+    remaining_jobs = {
+        row.id
+        for row in (
+            await db_session.execute(select(MaintenanceJob))
+        ).scalars().all()
+    }
+    remaining_tasks = {
+        row.id
+        for row in (
+            await db_session.execute(select(MaintenanceTask))
+        ).scalars().all()
+    }
+    assert remaining_jobs == {recent1, recent2, active}
+    assert remaining_tasks == {"keep-task"}
 
 
 # ------------------------------------------------------------------

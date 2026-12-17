@@ -91,6 +91,9 @@ MAINTENANCE_LIST_LIMIT_MAX = 100            # list_jobs limit 上限
 MAINTENANCE_SHUTDOWN_TIMEOUT_SECONDS = 10.0  # 关闭时等待任务合作取消的总预算
 MAINTENANCE_DEFER_RETRY_SECONDS = 5.0        # 锁冲突等待后重试间隔（秒）
 MAINTENANCE_DEFER_MAX_SECONDS = 21600.0      # 锁冲突最长等待时间（秒），超时判失败
+MAINTENANCE_JOB_RETENTION_DAYS = 7           # 终态维护任务保留天数
+MAINTENANCE_JOB_RETENTION_MAX = 1000         # 终态维护任务最多保留条数
+MAINTENANCE_HISTORY_PRUNE_INTERVAL_SECONDS = 24 * 3600  # 维护历史裁剪间隔
 
 # 采集通道预算（单进程内统一控制爬虫/补全/探测的并发站点数）
 CRAWLER_CHANNEL_TOTAL = 8

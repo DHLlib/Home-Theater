@@ -396,7 +396,10 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
 - 读取缓存：`/api/videos/home-sections` 增加 10 秒响应缓存，
   `/api/discovery/related/{video_id}` 增加 60 秒、256 条 LRU 缓存；
   两者都注册现有分类/隐藏缓存失效事件，站点与系统分类 API 同时广播失效。
+- 列表查询去掉正常路径上先 `LIMIT 1` probe 的重复查询；越界页空结果只在
+  需要区分空表 fallback 时补探测。
+- 维护任务历史裁剪：终态任务保留最近 7 天且最多 1,000 条，启动时和每日
+  维护循环各执行一次，清理 Job 时同步清理没有外键的 `maintenance_tasks`。
 
-本批未实施、仍作为后续候选：列表 probe 合并、索引精简/partial index、
-维护任务历史裁剪、
+本批未实施、仍作为后续候选：索引精简/partial index、
 PostgreSQL 参数与 SSD 迁移、全量刮削与聚合 worker 的锁粒度调整。

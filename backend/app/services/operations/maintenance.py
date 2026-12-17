@@ -18,15 +18,17 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, or_, select, update
 
 from app.constants import (
     MAINTENANCE_DEFER_MAX_SECONDS,
     MAINTENANCE_DEFER_RETRY_SECONDS,
+    MAINTENANCE_JOB_RETENTION_DAYS,
+    MAINTENANCE_JOB_RETENTION_MAX,
     MAINTENANCE_LIST_LIMIT_MAX,
     MAINTENANCE_PROGRESS_FLUSH_SECONDS,
     MAINTENANCE_SHUTDOWN_TIMEOUT_SECONDS,
@@ -453,6 +455,51 @@ class MaintenanceCoordinator:
                 logger.info("恢复 %d 个重启前未完成的维护任务为 interrupted", result.rowcount)
             else:
                 await db.commit()
+
+    async def prune_history(self) -> int:
+        """裁剪终态维护历史：保留最近若干天且不超过保留上限的记录。
+
+        只删除终态 Job；活动任务和任何非终态记录都不动。Task 表没有外键，
+        需要与 Job 同事务一起清理。
+        """
+        cutoff = _utcnow() - timedelta(days=MAINTENANCE_JOB_RETENTION_DAYS)
+        terminal = MaintenanceJob.state.in_(TERMINAL_STATES)
+        keep_ids = (
+            select(MaintenanceJob.id)
+            .where(terminal)
+            .order_by(
+                MaintenanceJob.created_at.desc(),
+                MaintenanceJob.id.desc(),
+            )
+            .limit(MAINTENANCE_JOB_RETENTION_MAX)
+        )
+        victims = select(MaintenanceJob.id).where(
+            terminal,
+            or_(
+                func.coalesce(
+                    MaintenanceJob.finished_at,
+                    MaintenanceJob.created_at,
+                )
+                < cutoff,
+                MaintenanceJob.id.notin_(keep_ids),
+            ),
+        )
+
+        async with self._factory()() as db:
+            await db.execute(
+                delete(MaintenanceTask).where(
+                    MaintenanceTask.job_id.in_(victims)
+                )
+            )
+            result = await db.execute(
+                delete(MaintenanceJob).where(MaintenanceJob.id.in_(victims))
+            )
+            await db.commit()
+
+        deleted = int(result.rowcount or 0)
+        if deleted:
+            logger.info("维护任务历史裁剪完成: deleted=%d", deleted)
+        return deleted
 
     async def shutdown(self) -> None:
         """关闭：为全部活动任务置 cancel_event，限时等待合作退出，
