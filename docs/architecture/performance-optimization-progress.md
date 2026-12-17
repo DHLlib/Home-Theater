@@ -21,10 +21,27 @@
 ## 剩余项
 
 - [x] **P1 列表查询合并 probe**：去掉正常成功路径上先 `LIMIT 1` 探测再执行分页的重复查询，保留空表/越界页的既有 fallback 语义（`4a12908`）。
-- [x] **P2 maintenance_jobs 历史裁剪**：保留终态任务最近 7 天且最多 1,000 条，启动时与每日维护循环执行，同步清理 `maintenance_tasks`，保留活动任务（本提交）。
+- [x] **P2 maintenance_jobs 历史裁剪**：保留终态任务最近 7 天且最多 1,000 条，启动时与每日维护循环执行，同步清理 `maintenance_tasks`，保留活动任务（`1ee4b38`）。
 - [ ] **P3 索引精简 / partial index**：需要数据库结构变更；先等待更长周期的 `pg_stat_user_indexes` 观察结果，并单独确认是否实施。
-- [x] **P4 并发锁粒度调整**：聚合 worker/刷新允许在全量刮削、videolist 补全、缓存清理、采集过滤清理期间继续消费；`delete_site_*` 及未列入白名单的操作继续阻塞（本提交）。
-- [x] **P5 关系统计刷新单飞**：per-provider 异步锁避免启动预热和并发首次请求重复全表扫描；当前已降频至 6 小时，持久化/物化表评估后暂不实施（本提交）。
+- [x] **P4 并发锁粒度调整**：聚合 worker/刷新允许在全量刮削、videolist 补全、缓存清理、采集过滤清理期间继续消费；`delete_site_*` 及未列入白名单的操作继续阻塞（`971ffa8`）。
+- [x] **P5 关系统计刷新单飞**：per-provider 异步锁避免启动预热和并发首次请求重复全表扫描；当前已降频至 6 小时，持久化/物化表评估后暂不实施（`0e54e42`）。
+
+## P3 索引观察记录
+
+2026-12-17 对生产库 `pg_stat_user_indexes` 做了只读快照（服务当时仍在运行旧代码）：
+
+- `aggregated_sources` 零扫描候选：`type_name`（12 MB）、`type_id`（12 MB）、
+  `site_video`（37 MB）、`site_type_id`（66 MB）、`site_type_video`（72 MB）；
+  `site_id` 只有 2 次扫描但读取 170 万行，`remote_category` 590 次、`uix_aggregated_source`
+  13.6 万次、`ix_agg_sources_video_cover` 126 万次；
+- `aggregated_videos` 零扫描候选：`year_desc`（11 MB）、`title_lower_pattern`
+  （26 MB）、`work_key_expr`（28 MB）、`year`（2.9 MB）、`doubled_trgm`（77 MB）；
+- `video_categories` 的 `updated` 索引零扫描；`video_cache` 的 `actors_trgm` /
+  `director_trgm` 只读少但仍被探索页使用，不能仅按扫描次数删除。
+
+本轮分支尚未合并部署，新加入的来源计数站点过滤、hidden 增量、列表 probe 合并等
+会改变部分索引使用情况；以上只能作为候选清单，不能直接作为删除依据。确认允许
+数据库结构变更后，需要在部署后再观察一轮再执行 DROP/CREATE INDEX。
 
 ## 明确不做
 
