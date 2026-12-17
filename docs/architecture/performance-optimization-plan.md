@@ -382,7 +382,8 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
 - `refresh_remote_source_counts` 的站点过滤下推至聚合子查询；
 - `update_stats_cache` 合并为单次 `video_cache` 扫描，刷新间隔提高到 60 分钟；
 - 增量聚合的推荐表重建增加 60 秒最短间隔；
-- `hidden_videos` 兜底刷新间隔从 5 分钟提高到 15 分钟；
+- `hidden_videos` 兜底刷新间隔从 5 分钟提高到 60 分钟，并改为增量维护：
+  聚合/分类变化时只重算受影响 `video_id`；站点自动禁用/恢复也会失效 hidden 缓存；
 - 关系词频统计强制刷新从 2 小时提高到 6 小时；
 - 列表请求读取 `aggregation_generation` 失败/成功结果增加 5 秒短缓存；
 - 聚合影子表重建显式 `ANALYZE`，并在建索引会话内临时提高
@@ -390,7 +391,9 @@ catalog 独占锁；聚合 worker 在独占操作期间暂停消费。观测到�
 - 增量聚合改为 SQL 集合运算：抽出共享的 `aggregation_sql.py`，按 dirty 的
   `norm_title` 数组过滤 `video_cache`，在同一事务内完成删除旧组、视频/来源写入、
   受影响组 `source_count` 对账、分类投影和远端计数刷新；与全量重建复用同一组 CTE。
+- hidden 投影增量维护：`refresh_hidden_videos_for_ids` 在分类重算事务内更新受影响
+  视频的 hidden 成员资格；全量刷新 SQL 的站点条件改为单次 `bool_and` 聚合。
 
-本批未实施、仍作为后续候选：hidden 投影增量维护、
-home-sections/discovery related 读取缓存、索引精简/partial index、维护任务历史裁剪、
+本批未实施、仍作为后续候选：home-sections/discovery related 读取缓存、
+索引精简/partial index、维护任务历史裁剪、
 PostgreSQL 参数与 SSD 迁移、全量刮削与聚合 worker 的锁粒度调整。

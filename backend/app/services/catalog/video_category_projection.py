@@ -15,6 +15,7 @@ from app.constants import (
     CATEGORY_PROJECTION_ADVISORY_LOCK,
     CATEGORY_PROJECTION_CHUNK_SIZE,
 )
+from app.services.catalog.hidden_projection import refresh_hidden_videos_for_ids
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,7 @@ async def recompute_video_categories(
         changed,
         removed,
     )
+    await refresh_hidden_videos_for_ids(db, unique_ids)
     return processed
 
 

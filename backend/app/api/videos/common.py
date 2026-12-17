@@ -146,21 +146,13 @@ _HIDDEN_REBUILD_SQL = text(
     INSERT INTO hidden_videos (video_id)
     SELECT video_id
     FROM (
-        -- 站点禁用：视频只剩禁用站点来源时隐藏
+        -- 站点禁用：至少一条来源且全部来源都在禁用站点
         SELECT s.aggregated_video_id AS video_id
         FROM aggregated_sources s
-        WHERE s.site_id IN (
-            SELECT id FROM sites WHERE enabled = false
-        )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM aggregated_sources o
-            WHERE o.aggregated_video_id = s.aggregated_video_id
-              AND o.site_id NOT IN (
-                  SELECT id FROM sites WHERE enabled = false
-              )
-        )
         GROUP BY s.aggregated_video_id
+        HAVING bool_and(
+            s.site_id IN (SELECT id FROM sites WHERE enabled = false)
+        )
 
         UNION
 

@@ -51,6 +51,7 @@ from app.models import (
 )
 from app.services.playback import playback_guard
 from app.services.catalog.aggregator import is_operation_in_progress
+from app.services.catalog.cache_events import invalidate_hidden_caches
 from app.services.ingest.crawler import Crawler
 from app.services.sources.health import ProbeResult, probe
 from app.services.operations.channel import get_channel_limiter
@@ -518,6 +519,7 @@ async def _on_probe_success(site_id: int, site_name: str) -> None:
             site.enabled = True
             site.auto_disabled_at = None
             await session.commit()
+            invalidate_hidden_caches()
             await _reset_recovery_count(session, site_id)
             await notify_sender.send(
                 "health_events",
@@ -549,6 +551,7 @@ async def _on_probe_failure(site_id: int, site_name: str, error: str) -> None:
                 site.enabled = False
                 site.auto_disabled_at = _utcnow()
                 await session.commit()
+                invalidate_hidden_caches()
                 await notify_sender.send(
                     "health_events",
                     Event(
