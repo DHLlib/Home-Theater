@@ -282,6 +282,8 @@ docker compose up -d
 | `python backend/scripts/init_db.py` | 首次初始化空数据库（已有库拒绝执行） |
 | `python backend/scripts/update_db.py` | 升级已有数据库结构 |
 | `python backend/scripts/update_db.py --check` | 只校验数据库结构版本，不写库 |
+| `python backend/scripts/clean_intro_html.py --dry-run` | 统计历史简介中的 HTML 标记 |
+| `python backend/scripts/clean_intro_html.py` | 一次性清洗历史简介 HTML |
 | `cd backend; pytest` | 后端测试 |
 | `cd frontend; npm run typecheck; npm run test` | 前端类型检查与测试 |
 | `cd frontend; npm run build` | 构建前端 |

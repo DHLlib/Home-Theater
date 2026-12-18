@@ -56,6 +56,21 @@ backend\.venv\Scripts\python.exe backend\scripts\update_db.py --check
 
 启动不再执行 `create_all`、DDL、默认分类播种、历史数据迁移或序列修复。
 
+## 历史数据一次性清洗
+
+资源站历史简介中的 HTML 标签不由 schema migration 处理，使用独立的一次性脚本：
+
+```powershell
+# 只统计，不写库
+backend\.venv\Scripts\python.exe backend\scripts\clean_intro_html.py --dry-run
+
+# 清洗 video_cache.intro / video_meta_external.intro
+backend\.venv\Scripts\python.exe backend\scripts\clean_intro_html.py
+```
+
+脚本按主键分批、可重复执行，只更新确实带 HTML/实体标记的行，不修改
+`cached_at`，也不会影响聚合投影。抓取链路本身在入库前独立清洗新数据。
+
 ## 迁移开发约定
 
 - 迁移实现集中在 `backend/app/services/database_setup.py`；
