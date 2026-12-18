@@ -14,6 +14,7 @@ from app.api import (
     category_settings,
     discovery,
     downloads,
+    embedding,
     favorites,
     maintenance,
     play,
@@ -229,6 +230,9 @@ async def lifespan(app: FastAPI):
     from app.services.enrichment import start_worker as start_enrichment_worker
 
     await start_enrichment_worker()
+    from app.services.embedding.runtime import start_embedding_worker
+
+    await start_embedding_worker()
     yield
     # 先让 SSE 流退出，否则 uvicorn 会一直等这条永不结束的响应
     sse.shutdown_streams()
@@ -264,6 +268,9 @@ async def lifespan(app: FastAPI):
     from app.services.enrichment import stop_worker as stop_enrichment_worker
 
     await stop_enrichment_worker()
+    from app.services.embedding.runtime import stop_embedding_worker
+
+    await stop_embedding_worker()
     await close_shared_clients()
     await listen_manager.stop()
 
@@ -359,6 +366,7 @@ app.include_router(downloads.router, prefix="/api")
 app.include_router(progress.router, prefix="/api")
 app.include_router(favorites.router, prefix="/api")
 app.include_router(settings_api.router, prefix="/api")
+app.include_router(embedding.router, prefix="/api")
 app.include_router(sse.router, prefix="/api")
 app.include_router(system_categories.router, prefix="/api")
 app.include_router(category_settings.router, prefix="/api")

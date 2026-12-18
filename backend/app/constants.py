@@ -119,7 +119,7 @@ CLEANUP_LOCK_TIMEOUT = 5.0                    # 清理任务等待全局操作�
 CATALOG_OPERATION_LOCK_KEY = 911_020          # 独占 lane：全量/补全/清理/删站/过滤清理
 SITE_CRAWL_LOCK_KEY = 911_030                 # 站点级排他（两参数 advisory lock 的第一个 key）
 DATABASE_MIGRATION_LOCK_KEY = 911_040         # 初始化/更新脚本互斥
-DATABASE_SCHEMA_VERSION = 1                   # 当前程序要求的数据库结构版本
+DATABASE_SCHEMA_VERSION = 2                   # 当前程序要求的数据库结构版本
 SCHEMA_VERSION_KEY = "schema_version"          # app_config 中的版本键
 INCREMENTAL_CATALOG_LOCK_TIMEOUT = 15.0       # 增量等待共享 lane 的上限（秒）
 
@@ -234,6 +234,40 @@ TMDB_SKIP_TYPE_KEYWORDS = (
     "自拍", "传媒", "伦理", "写真", "福利", "成人",
     "短剧", "微短剧",
 )
+
+# ------------------------------------------------------------------
+# 本地语义检索（可选组件；默认关闭）
+# ------------------------------------------------------------------
+
+EMBEDDING_MODEL_FILE = "model_quantized.onnx"
+EMBEDDING_MODEL_FILES = (
+    EMBEDDING_MODEL_FILE,
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "config.json",
+)
+EMBEDDING_QUERY_INSTRUCTION = "为这个句子生成表示以用于检索相关文章："
+EMBEDDING_DOCUMENT_VERSION = "v1"
+EMBEDDING_MAX_SEQUENCE_LENGTH = 512
+EMBEDDING_INTRO_MIN_CHARS = 20
+EMBEDDING_INTRO_MAX_CHARS = 1200
+EMBEDDING_MAX_GENRES = 8
+EMBEDDING_MAX_KEYWORDS = 24
+EMBEDDING_MAX_DIRECTORS = 2
+EMBEDDING_MAX_CAST = 5
+EMBEDDING_INTRO_PLACEHOLDERS = (
+    "暂无内容",
+    "暂无简介",
+    "暂无剧情",
+    "暂无介绍",
+    "暂无",
+    "内详",
+    "剧情未知",
+)
+EMBEDDING_MAX_RESULTS = 200
+EMBEDDING_DB_FLUSH_ROWS = 256
+EMBEDDING_START_DELAY_SECONDS = 5.0
+EMBEDDING_ERROR_RETRY_SECONDS = 300.0
 
 # ------------------------------------------------------------------
 # 视频列表 / 聚合查询

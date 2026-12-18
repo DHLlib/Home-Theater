@@ -482,6 +482,55 @@ async def search_videos(
                 agg_response = AggregatedListResponse(items=[], failed_sources=[])
 
         if agg_response is not None:
+            # 标题检索完全没有命中时，启用本地语义检索兜底；有标题命中则保持
+            # 原有行为。仅对已聚合路径、无分类过滤的查询启用，避免语义结果
+            # 绕过分类过滤或与标题结果分页互相穿插。
+            if (
+                not agg_response.items
+                and category is None
+                and mode != "realtime"
+                and len(wd.strip()) >= 2
+                and wd.strip()
+            ):
+                from app.services.embedding.runtime import embedding_search_ready
+
+                if embedding_search_ready():
+                    page = pg or 1
+                    title_has_results = False
+                    if page > 1:
+                        probes = (False, True) if len(wd.strip()) < 3 else (False,)
+                        for substring in probes:
+                            probe = await _query_aggregated_cache(
+                                db,
+                                pg=1,
+                                per_page=1,
+                                category=category,
+                                sites=sites,
+                                keyword=wd,
+                                substring=substring,
+                                sort=sort,
+                            )
+                            if probe is not None and probe.items:
+                                title_has_results = True
+                                break
+                    if not title_has_results:
+                        try:
+                            from app.services.embedding.search import semantic_search_page
+
+                            semantic_response = await semantic_search_page(
+                                db, wd, page=page, per_page=per_page
+                            )
+                        except Exception:
+                            logger.exception("语义搜索失败，忽略本次兜底")
+                            semantic_response = None
+                        if semantic_response is not None and semantic_response.items:
+                            agg_response = semantic_response
+                            logger.info(
+                                "api_search_videos_semantic wd=%s page=%s items=%d",
+                                wd,
+                                page,
+                                len(agg_response.items),
+                            )
             # fields 字段过滤：仅显式请求字段子集时才做序列化往返。
             if fields:
                 raw_items = [item.model_dump() for item in agg_response.items]

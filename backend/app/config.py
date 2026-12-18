@@ -39,6 +39,15 @@ class Settings(BaseSettings):
     tmdb_scan_concurrency: int = 3
     tmdb_auto_initial_scan: bool = True
 
+    # 本地语义检索（可选组件）。关闭时不会导入 onnxruntime，也不读取模型。
+    # 模型文件默认位于 backend/models/<embedding_model>/。
+    embedding_enabled: bool = False
+    embedding_model: str = "bge-small-zh-v1.5"
+    embedding_model_dir: str | None = None
+    embedding_threads: int = 4
+    embedding_batch_size: int = 8
+    embedding_sync_interval_seconds: int = 1800
+
     # 分类映射读路径：true 走数据库中间表，false 回退 JSON
     # 分类映射已改为按站点手动挂载，旧 USE_CATEGORY_MAPPING_TABLE 不再读取。
 

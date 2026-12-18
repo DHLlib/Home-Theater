@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Optional
 import uuid
 
-from sqlalchemy import ARRAY, Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint, text
+from sqlalchemy import ARRAY, Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, LargeBinary, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -712,6 +712,30 @@ class VideoMetaExternal(Base):
     director_ids: Mapped[Optional[list[str]]] = mapped_column(ARRAY(Text), nullable=True)
     director_names: Mapped[Optional[list[str]]] = mapped_column(ARRAY(Text), nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
+
+
+class VideoEmbedding(Base):
+    """TMDB 作品的本地语义检索向量（派生数据，可随时删除重建）。
+
+    以 TMDB 作品（external_id + media_type）为主键，而不是会随聚合重建
+    变化的 aggregated_videos.id。work_key 保存当前代表版本的稳定键，搜索
+    命中后再通过它解析到聚合卡片；解析失败的悬空行会被同步任务清理。
+    """
+
+    __tablename__ = "video_embeddings"
+    __table_args__ = (
+        Index("ix_video_embeddings_work_key", "work_key"),
+        Index("ix_video_embeddings_updated_at", "updated_at"),
+    )
+
+    model: Mapped[str] = mapped_column(String(64), primary_key=True)
+    external_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    media_type: Mapped[str] = mapped_column(String(8), primary_key=True)
+    work_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    dim: Mapped[int] = mapped_column(Integer, nullable=False)
+    vector: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_utcnow, nullable=False)
 
 
 class VideoEnrichmentMiss(Base):

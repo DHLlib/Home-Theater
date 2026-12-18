@@ -592,8 +592,20 @@ async def _migrate_001_baseline() -> None:
     await migrate_legacy_schedule_state(async_session_factory)
 
 
+async def _migrate_002_embedding_schema() -> None:
+    """新增可选的本地语义检索向量表。
+
+    这张表与 embedding 组件是否安装无关；关闭组件时它保持为空。新表通过
+    ORM metadata 创建，保持和 fresh install 的建表口径一致。
+    """
+    from app.db import init_db
+
+    await init_db()
+
+
 MIGRATIONS = (
     (1, _migrate_001_baseline),
+    (2, _migrate_002_embedding_schema),
 )
 if MIGRATIONS[-1][0] != DATABASE_SCHEMA_VERSION:
     raise RuntimeError("MIGRATIONS 与 DATABASE_SCHEMA_VERSION 不一致")
