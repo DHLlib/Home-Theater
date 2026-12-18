@@ -24,7 +24,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # 安装 Python 依赖
 COPY backend/pyproject.toml ./
-RUN pip install --no-cache-dir -e .
+ARG INSTALL_EMBEDDING=0
+RUN pip install --no-cache-dir -e . \
+    && if [ "$INSTALL_EMBEDDING" = "1" ]; then pip install --no-cache-dir -e ".[embedding]"; fi
 
 # 复制后端代码
 COPY backend/app ./app

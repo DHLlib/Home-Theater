@@ -8,6 +8,8 @@
 - Node.js 18+ 及 npm
 - PostgreSQL 16+
 - ffmpeg（可选）：用于 m3u8 下载后的 TS 片段合并；未安装时会降级为直接字节拼接
+- 本地语义搜索（可选）：额外安装 ONNX Runtime 等依赖并下载约 24 MB 模型；纯 CPU 可用，
+  首次建索引可能耗时数小时，低配 NAS 建议不启用
 
 ## 安装 PostgreSQL
 
@@ -96,6 +98,17 @@ LOG_LEVEL=INFO
 DEFAULT_DOWNLOAD_ROOT=D:\Downloads
 ```
 
+可选的本地语义搜索配置（默认关闭；也可用安装脚本自动写入）：
+
+```env
+EMBEDDING_ENABLED=false
+EMBEDDING_MODEL=bge-small-zh-v1.5
+EMBEDDING_MODEL_DIR=
+EMBEDDING_THREADS=4
+EMBEDDING_BATCH_SIZE=8
+EMBEDDING_SYNC_INTERVAL_SECONDS=1800
+```
+
 ## 安装依赖
 
 后端：
@@ -103,6 +116,13 @@ DEFAULT_DOWNLOAD_ROOT=D:\Downloads
 ```bash
 cd backend
 pip install -e .
+```
+
+如需启用本地语义搜索，改为安装可选依赖（或在安装后运行 `setup-embedding`）：
+
+```bash
+cd backend
+pip install -e ".[embedding]"
 ```
 
 前端：
@@ -137,6 +157,19 @@ backend\.venv\Scripts\python.exe backend\scripts\update_db.py --check
 ```
 
 `update_db.py --check` 只检查结构版本，不写库；`start.ps1` 启动前会做同样的版本校验。更新前建议先停止后端并备份数据库。
+
+首次运行 `init.cmd` 时会询问是否启用本地语义搜索。也可以随时运行：
+
+```powershell
+.\setup-embedding.cmd          # 交互启用/停用
+.\setup-embedding.cmd -Check   # 只检查依赖、模型和编码自检
+.\setup-embedding.cmd -Enable  # 非交互启用
+.\setup-embedding.cmd -Disable # 只关功能，不卸载依赖/模型
+```
+
+启用后需要重启应用；若数据库结构版本落后，先运行 `update.cmd`（会创建
+`video_embeddings` 表）。后台会自动开始首次建索引，进度见 `/api/embedding/status`。
+`EMBEDDING_THREADS` 默认 4，CPU/内存紧张的 NAS 可保持 2–4。
 
 ## 启动
 
@@ -196,6 +229,17 @@ docker compose up -d
 
 docker compose logs -f app
 docker compose down
+```
+
+可选启用本地语义搜索（模型文件挂载到宿主的 `backend/models`）：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml build
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml run --rm app \
+  python scripts/update_db.py
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml run --rm app \
+  python scripts/setup_embedding.py --enable --skip-deps-install
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml up -d
 ```
 
 数据通过 Docker volume 持久化。

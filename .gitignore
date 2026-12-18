@@ -74,6 +74,7 @@ frontend/.pid
 
 # Downloads / runtime data
 backend/data/
+backend/models/
 .worktrees/
 
 # 本地保留、不入库的目录（仅限仓库根目录）

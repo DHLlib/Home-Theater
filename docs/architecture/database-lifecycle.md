@@ -27,7 +27,8 @@ backend\.venv\Scripts\python.exe backend\scripts\update_db.py
 ```
 
 - 用于升级程序后的已有数据库；
-- 只执行尚未应用的迁移版本（当前为 version 1 基线）；
+- 只执行尚未应用的迁移版本（当前包含 version 1 基线和 version 2 的
+  `video_embeddings` 可选语义检索表）；
 - 迁移互斥使用 PostgreSQL advisory lock；
 - 支持只检查不写入：
 

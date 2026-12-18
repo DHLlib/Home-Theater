@@ -1,6 +1,6 @@
 # System Context — Home Theater v0.1.1
 
-**最后更新**: 2026-11-28
+**最后更新**: 2026-12-18
 
 **环境**: Python 3.13, FastAPI, React 18, Vite 5, PostgreSQL 16, xgplayer v3
 
@@ -65,6 +65,7 @@
 | 资源站请求健壮性 | `services/source_client.py`、`services/crawler.py` | `ids` 保持字面逗号（避开把 `%2C` 判为可疑请求的 WAF）；`SourceChallengeError` 区分人机校验与接口 403；补全退避重试、列表抓取中止本轮；网络错误文案带中文原因 |
 | 站点判重与删除排队 | `services/site_urls.py`、`api/sites.py`、`services/site_deleter.py`、`utils/batchSniff.ts`、`components/BatchSniffDialog.tsx` | 地址归一化（忽略 scheme/默认端口/末尾斜杠/主机大小写）+ 名称宽松判重（去图标/标点）；空站点删除不等全局锁，有数据站点排队最多 15 分钟并上报阻塞任务；重复点击幂等 |
 | 批量嗅探 TVBox 配置 | `utils/batchSniff.ts`、`api/sites.py` batch-probe | 支持 `[{name,url}]`、`[{name,api}]`、`{api_site:{...}}` 三种输入，上限 100；跳过时结果写明「已存在：<站点名>」 |
+| 本地语义搜索（可选组件） | `services/embedding/`、`api/embedding.py`、`video_embeddings`、`setup-embedding` | 默认关闭；启用后装 ONNX Runtime 并下载 BGE 量化模型，后台为 TMDB 已补全作品建索引；标题检索完全无结果时回退语义分页；不引入 PyTorch，不使用 pgvector |
 
 ---
 
@@ -149,6 +150,9 @@
 - `GET/PUT /api/settings/playback-features` → 按需画质分析、播放保护、轻量增强共享开关
 - `GET/PUT /api/settings/max-concurrent-downloads`
 
+### Embedding (`/api/embedding`)
+- `GET /api/embedding/status` → 组件是否启用/可用、模型目录、后台同步进度、索引作品数；不返回密钥
+
 ### SSE / Health
 - `GET /api/sse`，`GET /api/health`
 
@@ -199,6 +203,7 @@
 | SiteMaintenanceState | `site_maintenance_states` | `site_id` PK；`next_health_at`/`next_check_at` 索引，维护调度每站点一行 |
 | PendingCrawlSite | `pending_crawl_sites` | `site_id` PK；增量抓取持久队列（claimed_at/not_before/attempts） |
 | AppConfig | `app_config` | `key` PK；含 `cleanup_cursor:<site_id>`、`stream_accel_enabled`、`stream_accel_level`、`ad_filter_enabled`、`fill_videolist_status`（旧补全接口快照）、`ingest_filter_rules`（采集过滤规则）、`manual_category_reset_v1`（历史分类映射清空标记）、`system_categories_seeded`（出厂分类播种标记）；`crawler_state`/`site_maintenance_schedule` 已迁移到分表，启动时自动删除旧 key |
+| VideoEmbedding | `video_embeddings` | `(model, external_id, media_type)` PK；`(model)` 查询；保存代表 `work_key`、float32 向量 BYTEA、模型维度、内容哈希；派生数据可清空重建 |
 
 ---
 
@@ -219,6 +224,7 @@
 13. **批量补全 videolist**：新前端读取 `detail.fill` 的 `details.fill`；旧 API 的 FillStatus 快照仍兼容。WAF 人机校验按 10/30/60 秒退避重试同一批，连续四次仍被拦才熔断；接口 401/403 仍立即熔断，剩余条目计 skipped，其余站点继续；提前返回前先落库已取到的详情，有进度后熔断记 partial。取消与后端重启分别显示。
 14. **站点判重**：地址按归一化 key（忽略 scheme/默认端口/末尾斜杠/主机大小写），名称先比完全一致再比「去图标/标点」宽松 key；单站添加、批量嗅探、导入三处共用，重复返回 409 或结果标「已存在：<站点名>」。不同域名的镜像站视为不同站点。
 15. **站点删除**：接口立即返回，后台任务分两条路径——空站点（无 `video_cache`/`aggregated_sources`）直接删除，不等全局锁；有数据站点排队最多 15 分钟，每 10 秒 SSE 上报「等待其他任务结束：<阻塞任务>」。同站删除在途时重复点击只执行一次。
+16. **本地语义搜索**：安装时可选、默认关闭；只索引 TMDB 已补全作品的 `external_id + media_type` 唯一集合，TMDB 简介优先、清洗后来源站简介兜底；标题检索无结果时才回退语义检索，标题结果不被语义结果混排；播放/下载不自动选源。
 
 ---
 
@@ -230,3 +236,4 @@
 - SSE 为单例 EventSource，每客户端 1 秒心跳；规模再大需换 WebSocket。
 - 全量重建聚合表时的 Python 回填仍可能造成秒级 lag（待压测验证）。
 - 2 字标题中间命中搜索需子串扫描（~300ms），前缀命中为 20ms 级。
+- 本地语义搜索当前只覆盖 TMDB 已补全作品，语义结果在标题无命中时才启用；非 TMDB 作品的语义覆盖留给后续范围扩展。

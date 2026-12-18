@@ -110,6 +110,35 @@ cd backend
 .\.venv\Scripts\python.exe scripts\backfill_credits.py --limit 20000
 ```
 
+### 本地语义搜索（可选组件）
+
+- 默认关闭。启用后才安装 `onnxruntime` / `numpy` / `tokenizers`，并下载
+  `bge-small-zh-v1.5` ONNX int8 模型（约 24 MB）；不引入 PyTorch；
+- 后台为 TMDB 已补全作品建索引，向量写入 `video_embeddings` 表，CPU 精确检索，
+  不依赖 pgvector；
+- 仅当标题检索完全没有结果时回退到语义结果；播放和下载仍由用户显式选源；
+- 索引范围是 TMDB 作品的 `external_id + media_type` 去重集合，TMDB 简介优先，
+  缺失时用清洗后的来源站简介；没有简介的作品只生成元数据文档；
+- 首次建索引在 CPU 上可能耗时较久；可通过 `EMBEDDING_THREADS` 和
+  `EMBEDDING_SYNC_INTERVAL_SECONDS` 控制资源；
+- 状态接口：`GET /api/embedding/status`。
+
+Windows 首次运行 `init.cmd` 时会询问是否启用；之后也可以单独运行：
+
+```powershell
+.\setup-embedding.cmd          # 交互选择启用/停用
+.\setup-embedding.cmd -Check   # 只检查依赖、模型和编码自检
+```
+
+Docker（NAS）使用可选 compose 覆盖：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml build
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml run --rm app \
+  python scripts/setup_embedding.py --enable --skip-deps-install
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml up -d
+```
+
 ### 相关性计算
 
 探索页的相关性不是简单的标签重合，而是加权余弦：
@@ -227,6 +256,10 @@ npm install
 
 启动脚本不再执行建表、索引和一次性数据迁移；未初始化或版本不匹配时会快速失败并提示先运行上述脚本。
 
+首次安装还会询问是否启用可选的本地语义搜索（embedding）；也可以稍后运行
+`.\setup-embedding.cmd` 完成同样的选择。该组件需要额外依赖、模型下载和首次建索引，
+低配 NAS 建议保持关闭。
+
 ### 5. 启动
 
 ```powershell
@@ -267,6 +300,15 @@ docker compose up -d
 docker compose build
 docker compose run --rm app python scripts/update_db.py
 docker compose up -d
+```
+
+启用可选的本地语义搜索：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml build
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml run --rm app \
+  python scripts/setup_embedding.py --enable --skip-deps-install
+docker compose -f docker-compose.yml -f docker-compose.embedding.yml up -d
 ```
 
 打开 `http://localhost:8000`（生产）或 `http://localhost:5173`（开发），在「设置 → 站点」添加采集站。
@@ -333,7 +375,7 @@ Home-Theater/
 
 - 资源站可用性、速度和播放格式不受本项目控制，失效资源需要等待清理任务回收；
 - TMDB 对国产网络电影、地方剧和冷门老片覆盖有限，未命中的作品没有 TMDB 标签，只能依赖本地标签；
-- 相关性仍是词袋 + 本地标签模型，不懂同义词和语义；后续计划引入 embedding / pgvector；
+- 探索页的相关性仍是词袋 + 本地标签模型，不懂同义词和语义；本地 embedding 语义搜索是独立可选组件（默认关闭，先覆盖 TMDB 已补全作品，暂不覆盖全部未补全资源）；
 - 本系统没有登录和权限控制，仅建议在本机或可信局域网运行；
 - 移动端只提供浏览，分类映射等配置在桌面端完成。
 

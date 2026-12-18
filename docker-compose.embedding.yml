@@ -1,0 +1,16 @@
+# 可选：启用本地语义搜索（embedding）。
+# 用法：
+#   docker compose -f docker-compose.yml -f docker-compose.embedding.yml build
+#   docker compose -f docker-compose.yml -f docker-compose.embedding.yml run --rm app \
+#       python scripts/setup_embedding.py --enable --skip-deps-install
+#   docker compose -f docker-compose.yml -f docker-compose.embedding.yml up -d
+# 模型文件写入宿主的 backend/models，部署时挂载到 /app/models。
+services:
+  app:
+    build:
+      args:
+        INSTALL_EMBEDDING: "1"
+    environment:
+      EMBEDDING_ENABLED: "true"
+    volumes:
+      - ./backend/models:/app/models
