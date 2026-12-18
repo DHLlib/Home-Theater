@@ -42,6 +42,7 @@ from app.services.catalog.video_query import hidden_keep_clauses
 from app.services.enrichment import maybe_enqueue
 from app.services.playback.parser import parse_episodes
 from app.services.sources.source_client import SourceClient
+from app.services.shared.text_clean import clean_html_text
 
 from .common import (
     _evict_video_cache_overflow,
@@ -169,7 +170,7 @@ async def _detail_refresh_bg(
                 norm_title=norm_title,
                 year=item.get("year"),
                 poster_url=item.get("poster_url"),
-                intro=item.get("intro"),
+                intro=clean_html_text(item.get("intro")),
                 area=item.get("area"),
                 actors=item.get("actors"),
                 director=item.get("director"),
@@ -363,7 +364,7 @@ async def video_detail(
                 "title": cached.title,
                 "year": cached.year,
                 "poster_url": cached.poster_url,
-                "intro": cached.intro,
+                "intro": clean_html_text(cached.intro),
                 "area": cached.area,
                 "actors": cached.actors,
                 "director": cached.director,
@@ -411,7 +412,7 @@ async def video_detail(
                     "title": item.get("title", ""),
                     "year": item.get("year"),
                     "poster_url": item.get("poster_url"),
-                    "intro": item.get("intro"),
+                    "intro": clean_html_text(item.get("intro")),
                     "area": item.get("area"),
                     "actors": item.get("actors"),
                     "director": item.get("director"),
@@ -424,7 +425,7 @@ async def video_detail(
                     "title": item.get("title", ""),
                     "year": item.get("year"),
                     "poster_url": item.get("poster_url"),
-                    "intro": item.get("intro"),
+                    "intro": clean_html_text(item.get("intro")),
                     "area": item.get("area"),
                     "actors": item.get("actors"),
                     "director": item.get("director"),
@@ -517,6 +518,7 @@ async def video_detail(
     # 统一写入缓存（upsert），并登记受影响的聚合标题。
     dirty_titles: set[str] = set()
     for entry in cache_entries:
+        entry["intro"] = clean_html_text(entry.get("intro"))
         title = entry.get("title") or ""
         norm_title = normalize_title(title)
         entry["norm_title"] = norm_title

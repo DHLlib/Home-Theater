@@ -25,6 +25,7 @@ from app.services.catalog.aggregator import normalize_title
 from app.services.ingest.crawler_state import sleep_or_stop, stop_requested
 from app.services.playback import playback_guard
 from app.services.sources.source_client import SourceChallengeError, SourceHttpError
+from app.services.shared.text_clean import clean_html_text
 
 if TYPE_CHECKING:
     from app.services.sources.source_client import SourceClient
@@ -77,7 +78,7 @@ def build_detail_entry(site_id: int, item: dict) -> dict:
         "norm_title": normalize_title(title),
         "year": item.get("year"),
         "poster_url": item.get("poster_url"),
-        "intro": item.get("intro"),
+        "intro": clean_html_text(item.get("intro")),
         "area": item.get("area"),
         "actors": item.get("actors"),
         "director": item.get("director"),

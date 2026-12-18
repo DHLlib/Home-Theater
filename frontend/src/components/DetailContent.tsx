@@ -50,9 +50,15 @@ export function posterLayoutId(title: string, year?: number | null): string {
 /** 资源站简介是 HTML 片段：去标签后还要解实体，否则会露出 &#39; 之类。 */
 export function cleanIntro(raw: string | null | undefined): string {
   if (!raw) return "";
-  const el = document.createElement("textarea");
-  el.innerHTML = raw.replace(/<[^>]*>/g, " ");
-  return el.value.replace(/\s+/g, " ").trim();
+  let text = raw;
+  for (let i = 0; i < 4; i += 1) {
+    const el = document.createElement("textarea");
+    el.innerHTML = text;
+    const next = el.value.replace(/<[^>]*>/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  return text.replace(/\s+/g, " ").trim();
 }
 
 /** 详情请求错误的可读文案：绝不把对象直接渲染到页面。 */

@@ -45,6 +45,7 @@ from app.models import (
     _utcnow,
 )
 from app.services.catalog.aggregator import normalize_title
+from app.services.shared.text_clean import clean_html_text
 
 from .client import TmdbAuthError, TmdbClient, TmdbError, TmdbUnavailable
 from .matcher import (
@@ -892,7 +893,9 @@ async def _persist(
         "original_title": details.get("original_title") or details.get("original_name")
         or item.get("original_title") or item.get("original_name"),
         "year": candidate_year(details) or candidate_year(item),
-        "intro": details.get("overview") or item.get("overview"),
+        "intro": clean_html_text(
+            details.get("overview") or item.get("overview")
+        ),
         "genres": genres or None,
         "keywords": keywords or None,
         "collection_id": collection.get("id"),

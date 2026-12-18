@@ -19,6 +19,7 @@ from app.services.catalog.aggregation_queue import (
     mark_dirty_titles,
     notify_aggregation_dirty,
 )
+from app.services.shared.text_clean import clean_html_text
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,7 @@ async def upsert_list_fields(db: AsyncSession, entry: dict):
 
 
 async def upsert_detail_fields(db: AsyncSession, entry: dict):
+    entry = {**entry, "intro": clean_html_text(entry.get("intro"))}
     stmt = insert_cls(VideoCache).values(**entry)
     stmt = stmt.on_conflict_do_update(
         index_elements=["site_id", "original_id"],
@@ -315,4 +317,3 @@ async def batch_upsert_detail_fields(
         # 主动让出，避免刮削任务独占事件循环
         await asyncio.sleep(0)
     return affected
-

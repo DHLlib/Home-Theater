@@ -48,6 +48,7 @@ from app.services.playback.media_metadata import (
 from app.services.playback.parser import is_hls_suffix, parse_episodes
 from app.services.playback.resolver import resolve_share_page
 from app.services.sources.source_client import SourceClient, _safe_year
+from app.services.shared.text_clean import clean_html_text
 from app.services.playback.source_quality import (
     is_recommendable,
     load_source_quality,
@@ -563,7 +564,7 @@ async def get_episodes(
                     title=item.get("title", ""),
                     year=_safe_year(item.get("year")),
                     poster_url=item.get("poster_url"),
-                    intro=item.get("intro"),
+                    intro=clean_html_text(item.get("intro")),
                     area=item.get("area"),
                     actors=item.get("actors"),
                     director=item.get("director"),

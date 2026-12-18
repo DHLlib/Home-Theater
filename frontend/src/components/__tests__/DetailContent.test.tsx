@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
-import DetailContent from "../DetailContent";
+import DetailContent, { cleanIntro } from "../DetailContent";
 import { queryKeys as actualQueryKeys } from "../../hooks/useVideos";
 import type { AggregatedVideo, SourceDetail } from "../../types";
 
@@ -29,6 +29,18 @@ vi.mock("../../api/videos", () => ({
   listVideos: vi.fn(),
   searchVideos: vi.fn(),
 }));
+
+describe("cleanIntro", () => {
+  it("去掉普通 HTML 标签并解码实体", () => {
+    expect(cleanIntro("<p>你好&nbsp;世界&nbsp;&#39;测试&#39;</p>")).toBe(
+      "你好 世界 '测试'",
+    );
+  });
+
+  it("清掉转义后的 HTML 标签", () => {
+    expect(cleanIntro("&lt;p&gt;转义&lt;/p&gt;说明")).toBe("转义 说明");
+  });
+});
 
 vi.mock("../../api/settings", () => ({ getDownloadRoot: vi.fn() }));
 vi.mock("../../api/downloads", () => ({ createDownloadBatch: vi.fn() }));

@@ -24,6 +24,7 @@ import httpx
 
 from app.services.shared.tls import get_ssl_context
 from app.services.sources.tags import clean_tags
+from app.services.shared.text_clean import clean_html_text
 
 from app.constants import (
     DEFAULT_USER_AGENT,
@@ -341,7 +342,9 @@ class SourceClient:
             "poster_url": raw.get("vod_pic") or raw.get("pic"),
             "type": raw.get("type_name") or raw.get("type"),
             "type_id": raw.get("type_id"),
-            "intro": raw.get("vod_content") or raw.get("vod_blurb"),
+            "intro": clean_html_text(
+                raw.get("vod_content") or raw.get("vod_blurb")
+            ),
             "area": raw.get("vod_area"),
             "actors": raw.get("vod_actor"),
             "director": raw.get("vod_director"),
