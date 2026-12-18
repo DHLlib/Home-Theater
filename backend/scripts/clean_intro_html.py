@@ -29,27 +29,49 @@ from sqlalchemy import text  # noqa: E402
 from app.services.shared.text_clean import clean_html_text  # noqa: E402
 
 INTRO_TABLES = ("video_cache", "video_meta_external")
-INTRO_MARKUP_PATTERN = r"<[A-Za-z/][^>]*>|&[A-Za-z#0-9]+;"
+INTRO_MARKUP_PATTERN = (
+    r"<[A-Za-z/][^>]*>"
+    r"|<[A-Za-z/][^<>]*$"
+    r"|&(?:[A-Za-z][A-Za-z0-9]*|#[0-9]+|#x[0-9A-Fa-f]+);"
+    r"|&[A-Za-z][A-Za-z0-9]*$"
+    r"|&[A-Za-z][A-Za-z0-9]*;(?:[A-Za-z][A-Za-z0-9]*;?)+$"
+)
 
 
 async def count_intro_markup(db_factory: Any = None) -> dict[str, int]:
-    """统计各表仍含 HTML/实体标记的简介行数，不修改数据。"""
+    """统计按当前清洗函数实际会变化的简介行数，不修改数据。"""
     if db_factory is None:
         from app.db import async_session_factory as db_factory
 
     counts: dict[str, int] = {}
     async with db_factory() as db:
         for table in INTRO_TABLES:
-            counts[table] = int(
-                await db.scalar(
-                    text(
-                        f"SELECT count(*) FROM {table} "
-                        "WHERE intro IS NOT NULL AND intro ~ :pattern"
-                    ),
-                    {"pattern": INTRO_MARKUP_PATTERN},
+            count = 0
+            last_id = 0
+            while True:
+                rows = (
+                    await db.execute(
+                        text(
+                            f"SELECT id, intro FROM {table} "
+                            "WHERE id > :last_id AND intro IS NOT NULL "
+                            "AND intro ~ :pattern "
+                            "ORDER BY id LIMIT 2000"
+                        ),
+                        {
+                            "last_id": last_id,
+                            "pattern": INTRO_MARKUP_PATTERN,
+                        },
+                    )
+                ).all()
+                if not rows:
+                    break
+                count += sum(
+                    1
+                    for _, intro in rows
+                    if clean_html_text(intro) != intro
                 )
-                or 0
-            )
+                last_id = rows[-1][0]
+            counts[table] = count
     return counts
 
 

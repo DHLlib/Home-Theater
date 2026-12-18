@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import html
+import html.entities
 import re
 
 _SCRIPT_STYLE_RE = re.compile(
@@ -18,12 +19,47 @@ _TAG_RE = re.compile(
     r"</?[A-Za-z][^>]*>|<![^>]*>|<\?[^>]*\?>",
     re.DOTALL,
 )
+_BROKEN_TAG_RE = re.compile(r"</?[A-Za-z][^<>]*$", re.DOTALL)
 _ENTITY_OR_TAG_RE = re.compile(
     r"</?[A-Za-z][^>]*>|&(?:[A-Za-z][A-Za-z0-9]+|#[0-9]+|#x[0-9A-Fa-f]+);"
 )
 _WHITESPACE_RE = re.compile(r"\s+")
+_TRAILING_ENTITY_RE = re.compile(r"&([A-Za-z][A-Za-z0-9]*)$")
+_TRAILING_MALFORMED_ENTITY_RE = re.compile(
+    r"&([A-Za-z][A-Za-z0-9]*;(?:[A-Za-z][A-Za-z0-9]*;?)+)$"
+)
 
 _MAX_UNESCAPE_PASSES = 4
+_ENTITY_NAMES = {
+    name[:-1] for name in html.entities.html5 if name.endswith(";")
+}
+_ENTITY_PREFIXES = {
+    name[:index]
+    for name in _ENTITY_NAMES
+    for index in range(1, len(name))
+}
+_ENTITY_TOKENS = _ENTITY_NAMES | _ENTITY_PREFIXES
+
+
+def _strip_truncated_entity(text: str) -> str:
+    """去掉简介末尾因源站截断留下的实体片段。"""
+    match = _TRAILING_ENTITY_RE.search(text)
+    if match:
+        prefix = match.group(1)
+        if prefix in _ENTITY_PREFIXES and (
+            len(prefix) >= 2
+            or match.start() == 0
+            or not text[match.start() - 1].isalnum()
+        ):
+            return text[: match.start()].rstrip()
+        return text
+
+    match = _TRAILING_MALFORMED_ENTITY_RE.search(text)
+    if match:
+        tokens = [token for token in match.group(1).split(";") if token]
+        if tokens and all(token in _ENTITY_TOKENS for token in tokens):
+            return text[: match.start()].rstrip()
+    return text
 
 
 def clean_html_text(raw: str | None) -> str | None:
@@ -42,6 +78,8 @@ def clean_html_text(raw: str | None) -> str | None:
         updated = _SCRIPT_STYLE_RE.sub(" ", updated)
         updated = _COMMENT_RE.sub(" ", updated)
         updated = _TAG_RE.sub(" ", updated)
+        updated = _BROKEN_TAG_RE.sub(" ", updated).rstrip()
+        updated = _strip_truncated_entity(updated)
         if updated == text:
             break
         text = updated

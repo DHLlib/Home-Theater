@@ -19,3 +19,25 @@ def test_clean_html_text_handles_escaped_html_and_scripts():
     )
     assert clean_html_text("   <p> </p>  &nbsp; ") is None
     assert clean_html_text(None) is None
+
+
+def test_clean_html_text_trims_truncated_fragments():
+    assert clean_html_text("正文</span&a") == "正文"
+    assert clean_html_text("正文</s") == "正文"
+    assert clean_html_text("正文<br") == "正文"
+    assert clean_html_text("正文 &am") == "正文"
+    assert clean_html_text("正文 &a") == "正文"
+    assert clean_html_text("正文 &amp") == "正文 &"
+    assert clean_html_text("简介&am;nbs;") == "简介"
+
+
+def test_clean_html_text_keeps_legitimate_ampersands_and_angle_brackets():
+    assert clean_html_text("R&D") == "R&D"
+    assert clean_html_text("DemainFilms&BlackBirdFilms") == (
+        "DemainFilms&BlackBirdFilms"
+    )
+    assert clean_html_text("Rae&LarryWilmore;executive") == (
+        "Rae&LarryWilmore;executive"
+    )
+    assert clean_html_text("Blu-ray&DVD;第7卷") == "Blu-ray&DVD;第7卷"
+    assert clean_html_text("作品<变鬼>") == "作品<变鬼>"
