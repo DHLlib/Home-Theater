@@ -109,6 +109,27 @@ EMBEDDING_BATCH_SIZE=8
 EMBEDDING_SYNC_INTERVAL_SECONDS=1800
 ```
 
+## 一键首次部署（Windows，推荐）
+
+准备 PostgreSQL 和数据库账号，按上一节创建 `backend/.env` 并填好 `DATABASE_URL`，
+然后运行：
+
+```powershell
+.\install.cmd
+```
+
+脚本会创建 `backend/.venv`（若不存在）、安装后端基础依赖和前端依赖、复制缺失的
+`.env` 模板、初始化空数据库或校验已有数据库，并在交互式首次安装时询问是否启用
+本地语义搜索。默认不安装 embedding 可选依赖和模型；已有配置不会被覆盖。
+
+```powershell
+.\install.cmd -NoEmbedding      # 非交互/明确不启用
+.\install.cmd -WithEmbedding    # 非交互/明确启用
+```
+
+完成后运行 `.\start.cmd`。后续升级仍使用 `update.cmd`；需要改变语义搜索选择时
+使用 `setup-embedding.cmd`。
+
 ## 安装依赖
 
 后端：

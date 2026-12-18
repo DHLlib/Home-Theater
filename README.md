@@ -201,6 +201,15 @@ cd backend
 
 前提：Python 3.11+、Node.js 18+、PostgreSQL 16+。
 
+**推荐的 Windows 首次部署路径**：准备 PostgreSQL 和数据库账号后，将
+`backend/.env.example` 复制为 `backend/.env` 并填写 `DATABASE_URL`，然后运行
+`.\install.cmd`。脚本会创建虚拟环境、安装前后端依赖、初始化或校验数据库，并询问
+是否启用可选的本地语义搜索；最后运行 `.\start.cmd`。
+
+非交互安装用 `.\install.cmd -NoEmbedding`；明确需要语义搜索用
+`.\install.cmd -WithEmbedding`。已有 `.env`、虚拟环境和数据库不会被覆盖。
+以下保留手动步骤，便于排查和自定义部署。
+
 ### 1. 准备数据库
 
 ```sql
