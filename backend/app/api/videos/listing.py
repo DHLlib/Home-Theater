@@ -34,7 +34,7 @@ from app.schemas import (
     SourceRef,
 )
 
-from app.services.catalog.cache_events import (
+from app.services.shared.cache_events import (
     register_category_cache_invalidator,
     register_hidden_cache_invalidator,
 )

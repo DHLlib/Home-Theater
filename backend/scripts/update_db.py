@@ -22,7 +22,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.constants import DATABASE_SCHEMA_VERSION  # noqa: E402
 from app.db import engine  # noqa: E402
-from app.services.database_setup import (  # noqa: E402
+from app.services.database.setup import (  # noqa: E402
     assert_schema_current,
     update_database,
 )

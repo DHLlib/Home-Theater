@@ -51,8 +51,8 @@ from app.models import (
     _utcnow,
 )
 from app.services.playback import playback_guard
-from app.services.catalog.aggregator import is_operation_in_progress
-from app.services.catalog.cache_events import invalidate_hidden_caches
+from app.services.shared.catalog_lock import is_operation_in_progress
+from app.services.shared.cache_events import invalidate_hidden_caches
 from app.services.ingest.crawler import Crawler
 from app.services.sources.health import ProbeResult, probe
 from app.services.operations.channel import get_channel_limiter

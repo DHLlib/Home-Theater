@@ -3,7 +3,7 @@ import pytest
 
 from app.constants import DATABASE_SCHEMA_VERSION, SCHEMA_VERSION_KEY
 from app.models import AppConfig
-from app.services import database_setup
+from app.services.database import setup as database_setup
 
 
 async def test_schema_version_helpers(db_session):

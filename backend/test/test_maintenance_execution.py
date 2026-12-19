@@ -30,7 +30,7 @@ from app.models import (
     _utcnow,
 )
 from app.schemas import BatchAddItem, BatchCheckItem, FillVideolistRequest, ProbeSitesBatchRequest
-from app.services.operations.catalog_lock import (
+from app.services.shared.catalog_lock import (
     acquire_operation_lock,
     release_operation_lock,
 )

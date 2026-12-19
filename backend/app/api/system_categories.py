@@ -16,7 +16,7 @@ from app.api.videos import (
 )
 from app.db import get_db
 from app.models import SiteCategoryLink, SystemCategory, VideoCategory
-from app.services.catalog.cache_events import (
+from app.services.shared.cache_events import (
     invalidate_category_caches,
     invalidate_hidden_caches,
 )

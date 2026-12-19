@@ -3,7 +3,7 @@ import asyncio
 
 import pytest
 
-from app.services.operations import catalog_lock
+from app.services.shared import catalog_lock
 from app.services.operations.channel import ChannelLimiter
 
 

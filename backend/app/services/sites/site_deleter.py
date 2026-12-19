@@ -23,16 +23,16 @@ from app.models import (
     VideoCache,
 )
 from app.constants import SITE_DELETE_LOCK_POLL_SECONDS, SITE_DELETE_LOCK_WAIT_SECONDS
-from app.services.catalog.cache_events import (
+from app.services.shared.cache_events import (
     invalidate_category_caches,
     invalidate_hidden_caches,
 )
-from app.services.catalog.aggregator import is_operation_in_progress
+from app.services.shared.catalog_lock import is_operation_in_progress
 from app.services.catalog.aggregation_queue import (
     mark_dirty_titles,
     notify_aggregation_dirty,
 )
-from app.services.operations.catalog_lock import (
+from app.services.shared.catalog_lock import (
     acquire_operation_lock,
     release_operation_lock,
 )

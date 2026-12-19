@@ -31,7 +31,7 @@ from app.services.operations.channel import get_channel_limiter
 from app.services.sources.health import probe as health_probe
 from app.services.sites.site_urls import site_name_key, site_url_key
 from app.services.catalog.category_links import refresh_site_remote_categories
-from app.services.catalog.cache_events import (
+from app.services.shared.cache_events import (
     invalidate_category_caches,
     invalidate_hidden_caches,
 )

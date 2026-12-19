@@ -12,7 +12,7 @@ from app.models import AppConfig
 from app.constants import INGEST_PURGE_LOCK_TIMEOUT
 from app.services.catalog.aggregator import is_operation_in_progress
 from app.services.catalog.aggregation_queue import notify_aggregation_dirty
-from app.services.operations.catalog_lock import (
+from app.services.shared.catalog_lock import (
     acquire_operation_lock,
     release_operation_lock,
 )

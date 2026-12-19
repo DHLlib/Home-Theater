@@ -20,7 +20,7 @@ from app.services.catalog.category_links import (
     attach_links,
     detach_links,
 )
-from app.services.catalog.cache_events import invalidate_category_caches
+from app.services.shared.cache_events import invalidate_category_caches
 
 logger = logging.getLogger(__name__)
 

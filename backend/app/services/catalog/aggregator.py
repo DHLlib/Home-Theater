@@ -348,9 +348,9 @@ async def _aggregated_advisory_guard():
             except Exception:  # noqa: BLE001
                 logger.warning("释放聚合 advisory lock 失败", exc_info=True)
 
-# 全局操作锁已迁移到 operations/catalog_lock.py（进程内 + PostgreSQL advisory lock）。
+# 全局操作锁放在 shared，避免 catalog / operations / sites 之间形成反向依赖。
 # 这里重新导出原名字，保持既有 import 路径可用。
-from app.services.operations.catalog_lock import (  # noqa: E402
+from app.services.shared.catalog_lock import (  # noqa: E402
     is_aggregation_blocked_by_operation,
     is_operation_in_progress,
 )

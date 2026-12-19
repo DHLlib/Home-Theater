@@ -11,7 +11,7 @@ from app.constants import (
     DISCOVERY_RELATED_CACHE_TTL_SECONDS,
 )
 from app.db import get_db
-from app.services.catalog.cache_events import (
+from app.services.shared.cache_events import (
     register_category_cache_invalidator,
     register_hidden_cache_invalidator,
 )

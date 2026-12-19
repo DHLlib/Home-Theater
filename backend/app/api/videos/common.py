@@ -28,7 +28,7 @@ from app.constants import (
 from app.db import async_session_factory
 from app.models import Site
 from app.schemas import AggregatedListResponse
-from app.services.catalog.cache_events import (
+from app.services.shared.cache_events import (
     register_category_cache_invalidator,
     register_hidden_cache_invalidator,
 )

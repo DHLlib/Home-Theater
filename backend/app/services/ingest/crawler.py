@@ -50,7 +50,7 @@ from app.constants import (
 from app.models import Site, SiteRemoteCategory, VideoCache, _utcnow
 from app.services.catalog.aggregator import is_operation_in_progress
 from app.services.catalog.aggregation_queue import notify_aggregation_dirty
-from app.services.operations.catalog_lock import (
+from app.services.shared.catalog_lock import (
     acquire_operation_lock,
     catalog_shared_guard,
     release_operation_lock,

@@ -25,7 +25,7 @@ from app.constants import (
 )
 from app.models import AggregatedDirtyTitle, _utcnow
 from app.services.catalog.aggregator import refresh_aggregated_view
-from app.services.operations.catalog_lock import (
+from app.services.shared.catalog_lock import (
     is_aggregation_blocked_by_operation,
     is_operation_in_progress,
 )

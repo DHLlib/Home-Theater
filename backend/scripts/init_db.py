@@ -20,7 +20,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.constants import DATABASE_SCHEMA_VERSION  # noqa: E402
 from app.db import engine  # noqa: E402
-from app.services.database_setup import init_database  # noqa: E402
+from app.services.database.setup import init_database  # noqa: E402
 
 
 async def main() -> int:

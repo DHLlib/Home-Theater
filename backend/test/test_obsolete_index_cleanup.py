@@ -1,7 +1,7 @@
 """退役聚合索引清理迁移测试。"""
 from sqlalchemy import text
 
-from app.services import database_setup
+from app.services.database import setup as database_setup
 from conftest import engine
 
 

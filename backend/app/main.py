@@ -44,7 +44,7 @@ from app.services.catalog.aggregator import (
     recover_pending_cleanup_titles,
     repair_orphan_aggregate_sources,
 )
-from app.services.database_setup import assert_schema_current
+from app.services.database.setup import assert_schema_current
 
 
 async def check_db_connection() -> None:

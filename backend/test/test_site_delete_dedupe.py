@@ -11,7 +11,7 @@ from sqlalchemy import select
 from app.models import Site, VideoCache, _utcnow
 from app.schemas import BatchAddItem, BatchCheckItem, SiteCreate
 from app.services.sites import site_deleter
-from app.services.operations.catalog_lock import (
+from app.services.shared.catalog_lock import (
     acquire_operation_lock,
     release_operation_lock,
 )

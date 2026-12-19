@@ -303,7 +303,7 @@ async def test_multi_bucket_rebuild_covers_all_titles(db_session, monkeypatch):
 
 
 async def test_unique_index_collation_migration(db_session, monkeypatch):
-    from app.services import database_setup
+    from app.services.database import setup as database_setup
     from conftest import engine as test_engine
 
     await db_session.execute(

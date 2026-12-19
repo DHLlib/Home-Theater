@@ -74,7 +74,7 @@ backend\.venv\Scripts\python.exe backend\scripts\clean_intro_html.py
 
 ## 迁移开发约定
 
-- 迁移实现集中在 `backend/app/services/database_setup.py`；
+- 迁移实现集中在 `backend/app/services/database/setup.py`；
 - 新迁移追加到 `MIGRATIONS`，版本号递增；
 - 同步修改 `backend/app/constants.py` 的 `DATABASE_SCHEMA_VERSION`；
 - 每个迁移必须可重复执行或在版本落后时能安全补跑；

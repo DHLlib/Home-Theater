@@ -44,7 +44,7 @@ from app.services.catalog.aggregation_sql import (
     build_sources_insert_sql,
     build_videos_insert_sql,
 )
-from app.services.catalog.cache_events import (
+from app.services.shared.cache_events import (
     invalidate_category_caches,
     invalidate_hidden_caches,
 )

@@ -71,11 +71,11 @@ def _isolate_maintenance_dependencies(monkeypatch):
     from app.services.enrichment import service as enrichment_service
     from app.services.operations import scheduler
     from app.services.catalog import aggregator as aggregator_module
-    from app.services.operations import catalog_lock
+    from app.services.shared import catalog_lock
     from app.services.sites import site_deleter
     from app.services.operations.maintenance import maintenance_coordinator
     from app.services.shared.notify_sender import notify_sender
-    from app.services import database_setup as database_setup_module
+    from app.services.database import setup as database_setup_module
 
     for module in (sites, videos_common, videos_admin, videos_cleanup, scheduler, site_deleter):
         monkeypatch.setattr(module, "async_session_factory", async_session_factory)
@@ -112,6 +112,8 @@ async def db_session() -> AsyncIterator[AsyncSession]:
     async with async_session_factory() as session:
         async with session.begin():
             for table in reversed(Base.metadata.sorted_tables):
-                await session.execute(text(f"TRUNCATE TABLE {table.name} CASCADE"))
+                await session.execute(
+                    text(f"TRUNCATE TABLE {table.name} RESTART IDENTITY CASCADE")
+                )
         await session.commit()
         yield session

@@ -24,11 +24,11 @@ from app.services.catalog.aggregation_queue import (
     mark_dirty_titles,
     notify_aggregation_dirty,
 )
-from app.services.operations.catalog_lock import (
+from app.services.shared.catalog_lock import (
     acquire_operation_lock,
     release_operation_lock,
 )
-from app.services.catalog.cache_events import invalidate_category_caches
+from app.services.shared.cache_events import invalidate_category_caches
 from app.services.playback import playback_guard
 from app.services.sources.source_client import SourceClient
 

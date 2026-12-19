@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.models import AggregatedDirtyTitle, AppConfig, Site, VideoCache, _utcnow
 from app.schemas import FillStatus, FillVideolistRequest
-from app.services.operations.catalog_lock import (
+from app.services.shared.catalog_lock import (
     acquire_operation_lock,
     release_operation_lock,
 )
