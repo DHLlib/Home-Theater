@@ -6,6 +6,8 @@ import contextlib
 import time
 
 import pytest_asyncio
+import pytest
+from sqlalchemy.exc import DBAPIError
 
 from app.api.videos import common as videos_common
 
@@ -110,6 +112,58 @@ class _FakeSessionFactory:
     def __call__(self):
         self.session_count += 1
         return _FakeHiddenDb(self)
+
+
+class _DeadlockOnceDb(_FakeHiddenDb):
+    async def execute(self, statement, *args):
+        if self.factory.failures == 0:
+            self.factory.failures += 1
+            raise self.factory.error
+        return await super().execute(statement, *args)
+
+
+class _DeadlockOnceSessionFactory(_FakeSessionFactory):
+    def __init__(self, error: DBAPIError):
+        super().__init__()
+        self.error = error
+        self.failures = 0
+
+    def __call__(self):
+        self.session_count += 1
+        return _DeadlockOnceDb(self)
+
+
+class _FakeDeadlockError(Exception):
+    pgcode = "40P01"
+
+
+def _deadlock_dbapi_error() -> DBAPIError:
+    return DBAPIError("INSERT INTO hidden_videos ...", {}, _FakeDeadlockError())
+
+
+async def test_hidden_refresh_retries_deadlock_and_succeeds(monkeypatch):
+    factory = _DeadlockOnceSessionFactory(_deadlock_dbapi_error())
+    monkeypatch.setattr(videos_common, "async_session_factory", factory)
+    monkeypatch.setattr(videos_common, "_HIDDEN_REFRESH_DEBOUNCE", 0.0)
+
+    await videos_common.refresh_hidden_videos()
+
+    assert factory.failures == 1
+    assert factory.session_count == 2
+    assert videos_common._hidden_projection_is_fresh() is True
+
+
+async def test_hidden_refresh_does_not_swallow_non_deadlock_db_errors(monkeypatch):
+    error = DBAPIError("bad statement", {}, RuntimeError("syntax error"))
+    factory = _DeadlockOnceSessionFactory(error)
+    monkeypatch.setattr(videos_common, "async_session_factory", factory)
+    monkeypatch.setattr(videos_common, "_HIDDEN_REFRESH_DEBOUNCE", 0.0)
+
+    with pytest.raises(DBAPIError):
+        await videos_common.refresh_hidden_videos()
+
+    assert factory.failures == 1
+    assert factory.session_count == 1
 
 
 async def test_queued_refreshers_double_check_and_rebuild_only_once(monkeypatch):

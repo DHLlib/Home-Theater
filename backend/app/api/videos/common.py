@@ -18,7 +18,7 @@ from fastapi import Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.constants import (
@@ -215,6 +215,21 @@ def _hidden_projection_is_fresh() -> bool:
     )
 
 
+def _is_retryable_hidden_refresh_error(exc: DBAPIError) -> bool:
+    """隐藏集合重建可重试的数据库错误。
+
+    与抓取/聚合事务并发时，PostgreSQL 可能直接以 deadlock（40P01）失败；
+    这和既有的锁冲突一样应当退避重试，而不是让后台任务直接退出。
+    """
+    if isinstance(exc, (IntegrityError, OperationalError)):
+        return True
+    original = getattr(exc, "orig", None)
+    return (
+        getattr(original, "pgcode", None) == "40P01"
+        or original.__class__.__name__ == "DeadlockDetectedError"
+    )
+
+
 async def refresh_hidden_videos() -> None:
     """重建 hidden_videos（后台调用，不占用请求路径）。
 
@@ -263,7 +278,9 @@ async def refresh_hidden_videos() -> None:
                     time.monotonic() - begin,
                 )
                 return
-            except (IntegrityError, OperationalError) as exc:
+            except DBAPIError as exc:
+                if not _is_retryable_hidden_refresh_error(exc):
+                    raise
                 if attempt >= _HIDDEN_REFRESH_RETRIES:
                     _hidden_backoff_until = time.monotonic() + _HIDDEN_RETRY_BACKOFF
                     logger.warning(
